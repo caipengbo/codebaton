@@ -1,0 +1,8 @@
+{
+  "codebaton": {
+    "PreToolUse": [{
+      "matcher": "^mcp_codebaton_rpc_(task_status|task_run|task_pause|task_review)$",
+      "hooks": [{"type": "command", "command": "node ./scripts/context.mjs", "timeout": 5}]
+    }]
+  }
+}

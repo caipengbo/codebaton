@@ -1,0 +1,14 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "codebaton",
+  "displayName": "CodeBaton",
+  "version": "0.1.0",
+  "logo": "assets/logo.svg",
+  "description": "在 Antigravity 与 Codex 之间协同派发、暂停、核查和验收本地开发任务，支持单端接管。",
+  "license": "MIT",
+  "suggestedPrompts": [
+    "请和 Codex 各自独立设计这个需求的方案，交叉评审达成一致后再由 Codex 实现、你来独立 Review",
+    "我刚在 Codex 里改完代码，请列出本目录候选线程让我确认后绑定，帮我独立 Review",
+    "检查当前任务的最新状态，查看 Codex 上一轮执行的命令、改动文件和结论摘要"
+  ]
+}

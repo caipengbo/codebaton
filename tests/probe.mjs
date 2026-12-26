@@ -1,0 +1,34 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { execFileSync } from 'node:child_process';
+import { join,dirname } from 'node:path';
+import { readFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+const root=join(import.meta.dirname,'..');
+const report=JSON.parse(readFileSync(process.env.REPORT,'utf8'));
+const config=JSON.parse(readFileSync(join(root,'mcp_config.json'),'utf8')).mcpServers.rpc;
+const args=process.argv.includes('--dist')?[join(root,'dist/index.js')]:config.args.map(x=>x.replace('${PLUGIN_ROOT}',root));
+const env={PATH:process.env.PATH, HOME:process.env.HOME,PLUGIN_DATA:process.env.PLUGIN_DATA,...config.env};
+if(process.env.NODE_V8_COVERAGE)env.NODE_V8_COVERAGE=process.env.NODE_V8_COVERAGE;
+const transport=new StdioClientTransport({command:config.command,args,env});
+const client = new Client({name:'codebaton-test',version:'0.1.0'});
+try {
+ await client.connect(transport);
+ const {tools}=await client.listTools();assert.deepEqual(tools.map(t=>t.name),['task_status','task_run','task_pause','task_review']);
+ const call = args=>client.callTool({name:'task_status',arguments:{task:'P0',...args}});
+ assert.equal((await call({})).isError,true);
+ const event={hookEventName:'PreToolUse',conversationId:randomUUID(),rootConversationId:randomUUID(),workspacePaths:[join(dirname(process.env.REPORT),report.projectName)],toolCall:{name:'mcp_codebaton_rpc_task_status',args:{task:'P0'}}};
+ const hook=JSON.parse(execFileSync(process.execPath,[join(root,'scripts/context.mjs')],{input:JSON.stringify(event)}));
+ const other=await call({bridgeContext:{...hook.overwrite.bridgeContext,workspacePaths:[root]}});
+ assert.equal(JSON.parse(other.content[0].text).state,'unbound');
+ const response=await call(hook.overwrite);
+ console.log(response.content[0].text);
+ assert(!response.isError);
+ const v=JSON.parse(response.content[0].text);
+ assert.equal(v.conversationId,event.rootConversationId);
+ assert.equal(v.threadId,report.thread);assert.equal(v.lastTurn,report.turns.last);
+ assert.equal(v.turnStatus,'completed');assert.equal(v.changedSinceCheckpoint,false);
+ assert.equal(v.geminiBound,false);
+ console.log('PASS simulated hook -> MCP SDK stdio -> SQLite -> real Codex, no new turn');
+}finally{await client.close()}

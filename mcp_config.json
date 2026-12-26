@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "rpc": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/scripts/codebaton.mjs"],
+      "env": {
+        "AGY_CODEX_SYNC_DESKTOP_INDEX": "false",
+        "AGY_CODEX_AUTO_APPROVE_SAFE": "false"
+      },
+      "tools": {
+        "task_status": { "eager": true },
+        "task_run": { "eager": true },
+        "task_pause": { "eager": true },
+        "task_review": { "eager": true }
+      }
+    }
+  }
+}

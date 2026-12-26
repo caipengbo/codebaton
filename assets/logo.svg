@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="b-bg" x1="12" y1="12" x2="116" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#18181B"/>
+      <stop offset="100%" stop-color="#09090B"/>
+    </linearGradient>
+    <linearGradient id="b-ring" x1="12" y1="12" x2="116" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+    </linearGradient>
+    <linearGradient id="b-loop1" x1="28" y1="44" x2="72" y2="84" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#CBD5E1"/>
+    </linearGradient>
+    <linearGradient id="b-loop2" x1="56" y1="44" x2="100" y2="84" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="52%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="12" y="12" width="104" height="104" rx="26" fill="url(#b-bg)"/>
+  <rect x="12.75" y="12.75" width="102.5" height="102.5" rx="25.25" stroke="url(#b-ring)" stroke-width="1.5"/>
+
+  <!-- Two precision-interlocking Swiss capsule links -->
+  <g transform="rotate(-45 64 64)">
+    <!-- Lower-left link (pure white) -->
+    <rect x="26" y="47" width="46" height="34" rx="17" stroke="url(#b-loop1)" stroke-width="9.5"/>
+    <!-- Upper-right link (sky -> indigo -> emerald) -->
+    <rect x="56" y="47" width="46" height="34" rx="17" stroke="url(#b-loop2)" stroke-width="9.5"/>
+    <!-- Precision overpass at top-right arc of link 1 so link 1 cleanly passes OVER link 2 at top and UNDER at bottom -->
+    <path d="M51 47H55A17 17 0 0 1 72 64" stroke="#101013" stroke-width="15.5" stroke-linecap="butt"/>
+    <path d="M50 47H55A17 17 0 0 1 72 64" stroke="url(#b-loop1)" stroke-width="9.5" stroke-linecap="round"/>
+  </g>
+</svg>
