@@ -901,3 +901,32 @@ test('CLI doctor checks macOS environment, Node version, Codex app-server login,
   assert.equal(out.appServer.checked, false);
   assert.equal(out.storage.dbExists, false);
 });
+
+test('pack.mjs produces a clean runtime zip and install.sh installs from both local repo and zip', (t) => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'codebaton-inst-')));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+
+  execFileSync(process.execPath, [join(root, 'scripts/pack.mjs')], { cwd: root, stdio: 'pipe' });
+  const zipPath = join(root, 'dist/codebaton-v0.1.0.zip');
+  const entries = execFileSync('unzip', ['-Z1', zipPath], { encoding: 'utf8' }).trim().split('\n');
+  assert.equal(entries.includes('codebaton/plugin.json'), true);
+  assert.equal(entries.includes('codebaton/install.sh'), true);
+  assert.equal(entries.includes('codebaton/scripts/codebaton.mjs'), true);
+  assert.equal(entries.includes('codebaton/scripts/codebaton-cli.mjs'), true);
+  assert.equal(entries.some((e) => e.includes('node_modules') || e.includes('/src/') || e.includes('/tests/')), false);
+
+  // Install from local directory into isolated destination.
+  const destLocal = join(scratch, 'installed-local');
+  execFileSync('bash', [join(root, 'install.sh'), '--dest', destLocal, '--no-doctor'], { cwd: root, stdio: 'pipe' });
+  assert.equal(JSON.parse(readFileSync(join(destLocal, 'plugin.json'), 'utf8')).name, 'codebaton');
+  assert.equal(readFileSync(join(destLocal, 'mcp_config.json'), 'utf8'), readFileSync(join(root, 'mcp_config.json'), 'utf8'));
+
+  // Install from zip into isolated destination and run doctor --offline against installed CLI.
+  const destZip = join(scratch, 'installed-zip');
+  execFileSync('bash', [join(root, 'install.sh'), '--from', zipPath, '--dest', destZip, '--no-doctor'], { cwd: scratch, stdio: 'pipe' });
+  const doc = JSON.parse(execFileSync(process.execPath, [join(destZip, 'scripts/codebaton-cli.mjs'), 'doctor', '--offline'], {
+    env: { PATH: process.env.PATH, HOME: scratch },
+    encoding: 'utf8',
+  }));
+  assert.equal(doc.ok, true);
+});

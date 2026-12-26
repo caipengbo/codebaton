@@ -21,21 +21,28 @@ CodeBaton 是一个面向 **macOS** 的 Antigravity 本地插件与共用 CLI，
 
 ## 1 分钟安装
 
-### 方式 A：通过 `agy` CLI 安装（推荐，适用于仓库或发布压缩包）
+### 方式 A：一行命令安装（推荐）
 
 ```bash
-agy plugin install /path/to/codebaton
+curl -fsSL https://raw.githubusercontent.com/caipengbo/codebaton/main/install.sh | bash
 ```
 
-### 方式 B：直接复制到全局插件目录
+*(若仓库为私有，可克隆仓库后执行 `./install.sh`，或已登录 `gh` CLI 后直接运行 `install.sh`。)*
 
-将本仓库中的 `plugin.json`、`mcp_config.json`、`hooks.json`、`assets/`、`rules/`、`scripts/` 复制到：
+### 方式 B：下载 Release 压缩包安装
 
-```text
-~/.gemini/config/plugins/codebaton/
+从 [Releases](https://github.com/caipengbo/codebaton/releases) 下载 `codebaton-v0.1.0.zip`（约 250 KB，免 `npm install`）：
+
+```bash
+# 直接通过压缩包安装
+./install.sh --from codebaton-v0.1.0.zip
+
+# 或解压后运行其中的安装脚本 / agy CLI
+unzip codebaton-v0.1.0.zip
+./codebaton/install.sh
 ```
 
-安装完成后重启一次 Antigravity（或在左侧 **Plugins → Installed** 中确认 **CodeBaton** 已启用）。
+安装完成后重启一次 Antigravity（左侧 **Plugins → Installed** 可查看 **CodeBaton**）。
 
 ### 一行环境自检（`doctor`）
 
