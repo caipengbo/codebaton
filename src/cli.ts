@@ -3,12 +3,14 @@ import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { CodexAppServerClient, type CodexClient } from "./codex/app-server-client.js";
 import { loadConfig, resolveDataDir } from "./config.js";
 import { computeRevision, inspectWorkspace } from "./git.js";
-import { readTasksReadOnly, TaskStore, type ReviewKind, type RunActor, type RunRecord } from "./store.js";
+import { describeSandboxCapabilities, parseSandboxConfig, readCodexThreadProgress, type SandboxCapabilities, type summarizeTurn } from "./status.js";
+import { readLatestRunReadOnly, readTasksReadOnly, TaskStore, type ReviewKind, type RunActor, type RunRecord } from "./store.js";
 
 const WRITE_ACTIONS = new Set(["implement", "resume", "fix", "checkpoint"]);
 
@@ -44,7 +46,7 @@ function parseActor(val: string | undefined, allowHuman = false): RunActor {
   throw Error(`参数 --actor 必须是 ${allowHuman ? "codex|gemini|human" : "codex|gemini"}。`);
 }
 
-const KNOWN_COMMANDS = new Set(["status", "takeover", "checkpoint", "review", "pause", "doctor"]);
+const KNOWN_COMMANDS = new Set(["status", "watch", "takeover", "checkpoint", "review", "pause", "doctor"]);
 
 function parseNodeVersion(v: string): [number, number] {
   const [maj = "0", min = "0"] = v.replace(/^v/, "").split(".");
@@ -160,11 +162,248 @@ export async function runDoctor(options: DoctorOptions = {}) {
   };
 }
 
+export interface WatchTurnSummary extends ReturnType<typeof summarizeTurn> {
+  turnId: string;
+  status: string;
+}
+
+export interface WatchSnapshot {
+  task: string;
+  title?: string;
+  state: string;
+  worktree: string;
+  branch?: string | null;
+  writer?: string | null;
+  seq?: number;
+  fixes?: number;
+  reviewKind?: string | null;
+  threadId?: string | null;
+  threadUrl?: string;
+  threadEffort?: string | null;
+  sandbox?: SandboxCapabilities;
+  pendingRun?: RunRecord | null;
+  lastRunStatus?: string | null;
+  lastRunSummary?: string | null;
+  lastTurn?: string | null;
+  turnStatus?: string | null;
+  changedSinceCheckpoint?: boolean;
+  revisionChanged?: boolean;
+  turns?: WatchTurnSummary[];
+  error?: string;
+}
+
+export interface WatchOptions {
+  task: string;
+  cwd?: string;
+  turns?: number;
+  intervalMs?: number;
+  once?: boolean;
+  json?: boolean;
+  maxIterations?: number;
+  env?: NodeJS.ProcessEnv;
+  createClient?: () => Pick<CodexClient, "threadRead" | "threadTurnsList" | "close">;
+  write?: (chunk: string) => void;
+  signal?: AbortSignal;
+}
+
+function clampInt(val: number | undefined, fallback: number, min: number, max: number): number {
+  if (val === undefined || !Number.isFinite(val)) return fallback;
+  return Math.min(Math.max(Math.trunc(val), min), max);
+}
+
+export function formatWatchSnapshot(snap: WatchSnapshot): string {
+  const lines: string[] = [];
+  if (snap.state === "unbound") {
+    lines.push(`[${snap.task}] 状态：未绑定（工作区 ${snap.worktree}）`);
+    return lines.join("\n");
+  }
+  const titlePart = snap.title && snap.title !== snap.task ? ` ${snap.title}` : "";
+  const turnPart = snap.turnStatus ? ` | turn=${snap.turnStatus}` : "";
+  lines.push(`[${snap.task}]${titlePart} | state=${snap.state} seq=${snap.seq ?? 0} writer=${snap.writer ?? "-"}${turnPart}`);
+  const revPart = snap.revisionChanged ? "工作区已变化" : "工作区与检查点一致";
+  lines.push(`目录：${snap.worktree}${snap.branch ? ` (${snap.branch})` : ""} | ${revPart}`);
+  if (snap.threadId) {
+    const effPart = snap.threadEffort ? ` | effort=${snap.threadEffort}` : "";
+    lines.push(`Codex 线程：${snap.threadId}${effPart}（纯只读监控，不占写锁）`);
+  } else {
+    lines.push("模式：单端任务（未绑定 Codex 线程）");
+  }
+  if (snap.sandbox) {
+    const extraPart = snap.sandbox.extraWritablePaths.length ? ` | extra=${snap.sandbox.extraWritablePaths.join(",")}` : "";
+    lines.push(`沙箱：network=${snap.sandbox.networkAccess ? "full" : "off"}${extraPart}`);
+  }
+  if (snap.pendingRun) {
+    lines.push(`待处理记录：seq=${snap.pendingRun.seq} action=${snap.pendingRun.action} status=${snap.pendingRun.status}`);
+  } else if (snap.lastRunStatus && snap.lastRunStatus !== "completed") {
+    lines.push(`上次运行状态：${snap.lastRunStatus}${snap.lastRunSummary ? ` — ${snap.lastRunSummary}` : ""}`);
+  }
+  if (snap.error) {
+    lines.push(`读取提示：${snap.error}`);
+  }
+  for (const [idx, t] of (snap.turns ?? []).entries()) {
+    lines.push("");
+    lines.push(`--- 轮次 #${idx + 1} [${t.status}] ${t.turnId.slice(0, 8)} ---`);
+    if (t.userPrompt) {
+      lines.push(`指令：${t.userPrompt.replace(/\s+/g, " ")}`);
+    }
+    if (t.commands.length) {
+      lines.push("命令：");
+      for (const c of t.commands) {
+        const meta: string[] = [c.status];
+        if (c.exitCode !== null) meta.push(`exit=${c.exitCode}`);
+        if (c.durationMs !== undefined) meta.push(`${(c.durationMs / 1000).toFixed(1)}s`);
+        lines.push(`  - [${meta.join(", ")}] ${c.command}`);
+        if (c.outputTail) {
+          lines.push(`    输出尾段：${c.outputTail.replace(/\s+/g, " ")}`);
+        }
+      }
+    }
+    if (t.changedFiles.length) {
+      lines.push(`改动文件（${t.changedFiles.length}）：${t.changedFiles.join(", ")}`);
+    }
+    if (t.agentSummary) {
+      lines.push(`回复摘要：${t.agentSummary}`);
+    }
+    if (t.error) {
+      lines.push(`轮次错误：${t.error}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+export async function runWatch(options: WatchOptions): Promise<WatchSnapshot> {
+  const task = options.task.trim();
+  if (!task) throw Error("缺少必需参数 --task。");
+  const cwd = realpathSync(options.cwd || process.cwd());
+  const env = options.env ?? process.env;
+  const dbPath = join(resolveDataDir(env), "bridge.sqlite");
+  const ws = inspectWorkspace(cwd);
+  const summaryTurns = clampInt(options.turns, 3, 1, 10);
+  const intervalMs = Math.max(50, options.intervalMs ?? 2000);
+  const write = options.write ?? ((chunk: string) => { process.stdout.write(chunk); });
+  const maxIterations = options.once ? 1 : (options.maxIterations ?? Number.POSITIVE_INFINITY);
+
+  let client: Pick<CodexClient, "threadRead" | "threadTurnsList" | "close"> | null = null;
+  let lastFingerprint = "";
+  let lastSnapshot: WatchSnapshot = { task, state: "unbound", worktree: ws.worktree };
+
+  try {
+    for (let iter = 0; iter < maxIterations; iter++) {
+      if (options.signal?.aborted) break;
+      const matches = readTasksReadOnly(dbPath, task, new Set([ws.worktree, cwd]));
+      let snap: WatchSnapshot;
+      if (!matches.length) {
+        snap = { task, state: "unbound", worktree: ws.worktree };
+      } else if (matches.length !== 1) {
+        throw Error("同一任务号命中了多个工作目录，请用 --cwd 缩小范围。");
+      } else {
+        const row = matches[0]!;
+        const sandboxCfg = parseSandboxConfig(row.sandbox_config);
+        const sandbox = describeSandboxCapabilities(row.worktree, sandboxCfg);
+        const rev = row.revision ? computeRevision(row.worktree, row.base_sha, sandboxCfg.extraWritablePaths) : null;
+        const revisionChanged = row.revision ? (!rev?.ok || rev.revision !== row.revision) : false;
+        const latestRun = row.state !== "closed" ? readLatestRunReadOnly(dbPath, row.repo, row.task) : null;
+        const pendingRun = latestRun && (latestRun.status === "pending" || latestRun.status === "unverified") ? latestRun : null;
+        snap = {
+          task: row.task,
+          title: row.title,
+          state: row.state,
+          worktree: row.worktree,
+          branch: row.branch,
+          writer: row.writer,
+          seq: row.seq,
+          fixes: row.fixes,
+          reviewKind: row.review_kind,
+          threadId: row.thread_id,
+          sandbox,
+          pendingRun,
+          lastRunStatus: latestRun?.status ?? null,
+          lastRunSummary: latestRun && latestRun.status !== "completed" ? latestRun.summary : null,
+          lastTurn: row.last_turn,
+          revisionChanged,
+        };
+        if (row.thread_id) {
+          if (!client) {
+            client = options.createClient ? options.createClient() : new CodexAppServerClient(loadConfig());
+          }
+          try {
+            const progress = await readCodexThreadProgress(client, {
+              threadId: row.thread_id,
+              projectId: row.project_id,
+              worktree: row.worktree,
+              expectedCwd: sandboxCfg.workspaceRoot,
+              includeSummary: true,
+              summaryTurns,
+            });
+            snap.threadUrl = `codex://threads/${progress.thread.id}`;
+            snap.threadEffort = progress.thread.reasoningEffort ?? null;
+            snap.lastTurn = progress.latest.id;
+            snap.turnStatus = progress.latest.status ?? null;
+            snap.changedSinceCheckpoint = row.last_turn !== null ? progress.latest.id !== row.last_turn : true;
+            snap.turns = progress.recentTurns ?? (progress.lastTurnSummary
+              ? [{ turnId: progress.latest.id, status: progress.latest.status ?? "unknown", ...progress.lastTurnSummary }]
+              : []);
+          } catch (err) {
+            snap.error = err instanceof Error ? err.message : String(err);
+          }
+        }
+      }
+
+      lastSnapshot = snap;
+      const fingerprint = JSON.stringify(snap);
+      if (options.once || fingerprint !== lastFingerprint) {
+        lastFingerprint = fingerprint;
+        if (options.json) {
+          write(`${JSON.stringify(snap, null, options.once ? 2 : 0)}\n`);
+        } else {
+          const prefix = !options.once && iter > 0 ? "\n==================== 更新 ====================\n" : "";
+          write(`${prefix}${formatWatchSnapshot(snap)}\n`);
+        }
+      }
+
+      if (iter + 1 >= maxIterations || options.signal?.aborted) break;
+      await sleep(intervalMs, undefined, { signal: options.signal }).catch(() => {});
+    }
+    return lastSnapshot;
+  } finally {
+    if (client) await client.close();
+  }
+}
+
+export function parseWatchArgs(args: string[]) {
+  const { values } = parseArgs({
+    args,
+    strict: true,
+    options: {
+      task: { type: "string" },
+      cwd: { type: "string" },
+      turns: { type: "string" },
+      interval: { type: "string" },
+      once: { type: "boolean" },
+      json: { type: "boolean" },
+    },
+  });
+  const task = values.task?.trim();
+  if (!task) throw Error("缺少必需参数 --task。");
+  const turns = values.turns !== undefined ? parseIntArg(values.turns, "turns") : 3;
+  if (turns < 1 || turns > 10) throw Error("参数 --turns 必须在 1 到 10 之间。");
+  const intervalSec = values.interval !== undefined ? parseIntArg(values.interval, "interval") : 2;
+  if (intervalSec < 1 || intervalSec > 30) throw Error("参数 --interval 必须在 1 到 30 秒之间。");
+  return {
+    task,
+    cwd: values.cwd,
+    turns,
+    intervalMs: intervalSec * 1000,
+    once: Boolean(values.once),
+    json: Boolean(values.json),
+  };
+}
+
 export function runCli(argv: string[], env: NodeJS.ProcessEnv = process.env): Record<string, unknown> {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === "--help" || cmd === "-h") {
     return {
-      usage: "codebaton <doctor|status|takeover|checkpoint|review|pause> [options]",
+      usage: "codebaton <doctor|watch|status|takeover|checkpoint|review|pause> [options]",
     };
   }
   if (!KNOWN_COMMANDS.has(cmd)) {
@@ -172,6 +411,9 @@ export function runCli(argv: string[], env: NodeJS.ProcessEnv = process.env): Re
   }
   if (cmd === "doctor") {
     throw Error("doctor 为异步命令，请通过 CLI 入口或 runDoctor() 调用。");
+  }
+  if (cmd === "watch") {
+    throw Error("watch 为异步命令，请通过 CLI 入口或 runWatch() 调用。");
   }
 
   const { values } = parseArgs({
@@ -206,7 +448,11 @@ export function runCli(argv: string[], env: NodeJS.ProcessEnv = process.env): Re
     if (!matches.length) return { task, state: "unbound", worktree: ws.worktree };
     if (matches.length !== 1) throw Error("同一任务号命中了多个工作目录。");
     const row = matches[0]!;
-    const rev = computeRevision(row.worktree, row.base_sha);
+    const sandboxCfg = parseSandboxConfig(row.sandbox_config);
+    const sandbox = describeSandboxCapabilities(row.worktree, sandboxCfg);
+    const rev = computeRevision(row.worktree, row.base_sha, sandboxCfg.extraWritablePaths);
+    const latestRun = row.state !== "closed" ? readLatestRunReadOnly(dbPath, row.repo, row.task) : null;
+    const pendingRun = latestRun && (latestRun.status === "pending" || latestRun.status === "unverified") ? latestRun : null;
     return {
       task: row.task,
       repo: row.repo,
@@ -222,6 +468,9 @@ export function runCli(argv: string[], env: NodeJS.ProcessEnv = process.env): Re
       geminiBound: row.gemini_id !== null,
       threadId: row.thread_id,
       lastTurn: row.last_turn,
+      sandbox,
+      ...(pendingRun ? { pendingRun } : {}),
+      ...(latestRun && latestRun.status !== "completed" ? { lastRunStatus: latestRun.status, lastRunSummary: latestRun.summary } : {}),
       revision: row.revision,
       currentRevision: rev.ok ? rev.revision : null,
       revisionChanged: row.revision ? (!rev.ok || rev.revision !== row.revision) : false,
@@ -237,7 +486,8 @@ export function runCli(argv: string[], env: NodeJS.ProcessEnv = process.env): Re
 
     if (cmd === "takeover") {
       const actor = parseActor(values.actor, false) as "codex" | "gemini";
-      const rev = computeRevision(ws.worktree, existing?.base_sha ?? ws.headSha);
+      const sandboxCfg = parseSandboxConfig(existing?.sandbox_config);
+      const rev = computeRevision(ws.worktree, existing?.base_sha ?? ws.headSha, sandboxCfg.extraWritablePaths);
       if (!existing) {
         const created = store.createTask({
           repo: ws.repo,
@@ -306,7 +556,8 @@ export function runCli(argv: string[], env: NodeJS.ProcessEnv = process.env): Re
 
     if (cmd === "checkpoint") {
       const actor = parseActor(values.actor, false);
-      const rev = computeRevision(existing.worktree, existing.base_sha);
+      const sandboxCfg = parseSandboxConfig(existing.sandbox_config);
+      const rev = computeRevision(existing.worktree, existing.base_sha, sandboxCfg.extraWritablePaths);
       if (!rev.ok) throw Error(rev.reason);
       const nextState = values.state === "ready" ? "ready" : "review";
       const reserved = store.reserveRun({
@@ -368,7 +619,15 @@ export function runCli(argv: string[], env: NodeJS.ProcessEnv = process.env): Re
         status: "completed",
         summary: values.reason ?? "本地 CLI 暂停任务",
       });
-      return { status: "paused", task: done.task.task, seq: done.task.seq, state: done.task.state };
+      return {
+        status: "paused",
+        task: done.task.task,
+        seq: done.task.seq,
+        state: done.task.state,
+        ...(existing.thread_id
+          ? { note: "本地 CLI 仅将任务状态设为 paused，不会向正在运行的 Codex 轮次发送 turn/interrupt；如需中断远端轮次，请在 agy 中调用 task_pause。" }
+          : {}),
+      };
     }
 
     if (cmd === "review") {
@@ -434,7 +693,8 @@ export function runCli(argv: string[], env: NodeJS.ProcessEnv = process.env): Re
       // verdict === "pass"
       const expectedRev = values.revision?.trim();
       if (!expectedRev) throw Error("pass 必须传入 --revision。");
-      const rev = computeRevision(existing.worktree, existing.base_sha);
+      const sandboxCfg = parseSandboxConfig(existing.sandbox_config);
+      const rev = computeRevision(existing.worktree, existing.base_sha, sandboxCfg.extraWritablePaths);
       if (!rev.ok) throw Error(rev.reason);
       if (rev.revision !== expectedRev) {
         throw Error(`工作区版本已变化（传入 ${expectedRev}，当前 ${rev.revision}），拒绝通过。`);
@@ -504,6 +764,29 @@ if (isEntrypoint) {
         console.error(err instanceof Error ? err.message : String(err));
         process.exitCode = 1;
       });
+  } else if (args[0] === "watch") {
+    try {
+      const watchOpts = parseWatchArgs(args.slice(1));
+      const ac = new AbortController();
+      const onSig = () => ac.abort();
+      process.once("SIGINT", onSig);
+      process.once("SIGTERM", onSig);
+      if (!watchOpts.once && !watchOpts.json) {
+        process.stderr.write("正在只读监控任务进度（不占 Codex 写锁，按 Ctrl+C 退出）...\n");
+      }
+      runWatch({ ...watchOpts, signal: ac.signal })
+        .catch((err) => {
+          console.error(err instanceof Error ? err.message : String(err));
+          process.exitCode = 1;
+        })
+        .finally(() => {
+          process.off("SIGINT", onSig);
+          process.off("SIGTERM", onSig);
+        });
+    } catch (err) {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exitCode = 1;
+    }
   } else {
     try {
       console.log(JSON.stringify(runCli(args)));

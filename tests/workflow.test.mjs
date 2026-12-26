@@ -2,13 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runCli, runDoctor } from '../dist/cli.js';
+import { formatWatchSnapshot, parseWatchArgs, runCli, runDoctor, runWatch } from '../dist/cli.js';
 import { computeRevision, inspectWorkspace } from '../dist/git.js';
 import { CodeBatonService } from '../dist/service.js';
 import { status } from '../dist/status.js';
+import { TaskStore } from '../dist/store.js';
 
 const root = join(import.meta.dirname, '..');
 const hookFile = join(root, 'scripts/context.mjs');
@@ -37,8 +38,10 @@ function createMockCodex() {
   const behavior = {
     resumeError: null,
     turnStartError: null,
+    interruptError: null,
     archiveError: null,
     completeTurn: true,
+    completeDelayMs: 15,
     turnFinalStatus: 'completed',
     sendApprovalRequest: false,
     onTurnStart: null,
@@ -46,14 +49,15 @@ function createMockCodex() {
   };
 
   function makeClient() {
+    let closed = false;
     return {
       onNotification(h) { notifHandlers.add(h); return () => notifHandlers.delete(h); },
       onServerRequest(h) { reqHandlers.add(h); return () => reqHandlers.delete(h); },
       respondToServerRequest(id, result) { calls.push({ method: 'serverResponse', id, result }); },
       respondErrorToServerRequest(id, code, message) { calls.push({ method: 'serverError', id, code, message }); },
       markTurnActive() {},
-      getServerInfo() { return { codexBin: 'mock', running: true }; },
-      async close() {},
+      getServerInfo() { return { codexBin: 'mock', running: !closed }; },
+      async close() { closed = true; calls.push({ method: 'client/close' }); },
       async accountRead() { return { account: { id: 'u1' } }; },
       async projectList() {
         calls.push({ method: 'project/list' });
@@ -73,17 +77,17 @@ function createMockCodex() {
       },
       async threadStart(params) {
         calls.push({ method: 'thread/start', params });
-        const thread = { id: randomUUID(), cwd: params.cwd, projectId: params.projectId ?? null, ephemeral: Boolean(params.ephemeral) };
+        const thread = { id: randomUUID(), cwd: params.cwd, projectId: params.projectId ?? null, reasoningEffort: 'high', ephemeral: Boolean(params.ephemeral) };
         threads.set(thread.id, thread);
         turns.set(thread.id, []);
-        return { thread };
+        return { thread, reasoningEffort: thread.reasoningEffort };
       },
       async threadResume(params) {
         calls.push({ method: 'thread/resume', params });
         if (behavior.resumeError) throw Error(behavior.resumeError);
         const thread = threads.get(params.threadId);
         if (!thread) throw Error('thread not found');
-        return { thread };
+        return { thread, reasoningEffort: thread.reasoningEffort ?? null };
       },
       async threadRead({ threadId }) {
         calls.push({ method: 'thread/read', threadId });
@@ -127,6 +131,10 @@ function createMockCodex() {
             { type: 'agentMessage', id: randomUUID(), text: 'done: updated files and tests' },
           ],
         };
+        if (params.effort) {
+          const th = threads.get(params.threadId);
+          if (th) th.reasoningEffort = params.effort;
+        }
         turns.get(params.threadId).push(turnObj);
         if (behavior.onTurnStart) behavior.onTurnStart(params, turnObj);
         if (behavior.sendApprovalRequest) {
@@ -139,13 +147,14 @@ function createMockCodex() {
             for (const h of notifHandlers) {
               h('turn/completed', { threadId: params.threadId, turn: turnObj });
             }
-          }, 15);
+          }, behavior.completeDelayMs);
         }
         return { turn: { id: turnId, status: 'inProgress' } };
       },
       async turnSteer() { return {}; },
       async turnInterrupt({ threadId, turnId }) {
         calls.push({ method: 'turn/interrupt', threadId, turnId });
+        if (behavior.interruptError) throw Error(behavior.interruptError);
         if (behavior.interruptClearsActive) {
           const list = turns.get(threadId) ?? [];
           const target = list.find((x) => x.id === turnId) ?? list.at(-1);
@@ -157,7 +166,11 @@ function createMockCodex() {
     };
   }
 
-  return { projects, threads, turns, calls, behavior, makeClient };
+  function emitNotification(method, params) {
+    for (const h of notifHandlers) h(method, params);
+  }
+
+  return { projects, threads, turns, calls, behavior, makeClient, emitNotification };
 }
 
 test('hooks.json and context.mjs match all 4 eager tools and prefer non-empty rootConversationId', () => {
@@ -362,7 +375,7 @@ test('manual Codex turn blocks old dispatch until ackTurnId; active writer confl
   assert.match(detected.newTurns[0].userPreview, /不新增配置/);
   assert.equal(mock.calls.filter((c) => c.method === 'turn/start').length, turnsBefore);
 
-  // Active writer conflict on resume -> paused, no new thread created!
+  // Active writer conflict on resume -> restores previous state (ready), no new thread created!
   mock.behavior.resumeError = `thread/resume: thread ${ok.threadId} already has an active writer`;
   const conflict = await service.taskRun({
     task: 'T-1',
@@ -372,7 +385,10 @@ test('manual Codex turn blocks old dispatch until ackTurnId; active writer confl
     goal: 'updated without config',
   }, ctx);
   assert.equal(conflict.status, 'active_writer_conflict');
-  assert.equal(conflict.state, 'paused');
+  assert.equal(conflict.state, 'ready');
+  assert.match(conflict.reason, /⌘Q/);
+  assert.match(conflict.reason, /仅切换会话通常不会释放/);
+  assert.match(conflict.nextAction, /expectedSeq/);
   assert.equal(mock.calls.filter((c) => c.method === 'thread/start').length, 1);
 
   // Server approval request -> fail-closed decline & blocked!
@@ -658,7 +674,7 @@ test('parallel tasks isolate worktrees, auto-id, duplicate requestId, single-age
   assert.equal(rej.status, 'rework_recorded');
   assert.equal(rej.fixes, 1);
 
-  // Running timeout keeps task running without retrying turn/start.
+  // Running timeout keeps task running in background without closing/retrying; shutdown cleans up cleanly.
   mock.behavior.completeTurn = false;
   const timed = await service.taskRun({
     task: 'P-B',
@@ -670,6 +686,7 @@ test('parallel tasks isolate worktrees, auto-id, duplicate requestId, single-age
   }, ctxB);
   assert.equal(timed.status, 'running_timeout');
   assert.equal(timed.state, 'running');
+  await service.shutdown();
 });
 
 test('bundled MCP stdio server (all 4 tools) and bundled local CLI work end-to-end', async (t) => {
@@ -907,7 +924,7 @@ test('pack.mjs produces a clean runtime zip and install.sh installs from both lo
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
 
   execFileSync(process.execPath, [join(root, 'scripts/pack.mjs')], { cwd: root, stdio: 'pipe' });
-  const zipPath = join(root, 'dist/codebaton-v0.1.0.zip');
+  const zipPath = join(root, 'dist/codebaton-v0.1.1.zip');
   const entries = execFileSync('unzip', ['-Z1', zipPath], { encoding: 'utf8' }).trim().split('\n');
   assert.equal(entries.includes('codebaton/plugin.json'), true);
   assert.equal(entries.includes('codebaton/install.sh'), true);
@@ -929,4 +946,861 @@ test('pack.mjs produces a clean runtime zip and install.sh installs from both lo
     encoding: 'utf8',
   }));
   assert.equal(doc.ok, true);
+});
+
+test('read-only summaryTurns, enriched command metadata, and CLI watch never acquire Codex writer lock', async (t) => {
+  const repo = initRepo(t);
+  const dataDir = realpathSync(mkdtempSync(join(tmpdir(), 'codebaton-watch-')));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const dbPath = join(dataDir, 'bridge.sqlite');
+  const env = { ...process.env, CODEBATON_DATA_DIR: dataDir };
+  const mock = createMockCodex();
+  const ctx = { conversationId: randomUUID(), workspacePaths: [repo] };
+
+  // parseWatchArgs validation and sync runCli guard.
+  assert.throws(() => runCli(['watch']), /异步命令/);
+  assert.throws(() => parseWatchArgs([]), /--task/);
+  assert.throws(() => parseWatchArgs(['--task', 'W-1', '--turns', '0']), /1 到 10/);
+  assert.throws(() => parseWatchArgs(['--task', 'W-1', '--interval', '60']), /1 到 30/);
+  const parsed = parseWatchArgs(['--task', 'W-1', '--turns', '4', '--interval', '3', '--once', '--json']);
+  assert.deepEqual(parsed, { task: 'W-1', cwd: undefined, turns: 4, intervalMs: 3000, once: true, json: true });
+
+  // Unbound watch never spawns Codex and formats cleanly.
+  let spawned = 0;
+  const unboundChunks = [];
+  const unboundSnap = await runWatch({
+    task: 'W-1',
+    cwd: repo,
+    once: true,
+    env,
+    createClient: () => { spawned++; return mock.makeClient(); },
+    write: (c) => unboundChunks.push(c),
+  });
+  assert.equal(unboundSnap.state, 'unbound');
+  assert.equal(spawned, 0);
+  assert.match(unboundChunks.join(''), /未绑定/);
+
+  // Single-agent task watch never spawns Codex.
+  runCli(['takeover', '--task', 'W-SOLO', '--actor', 'codex', '--cwd', repo], env);
+  const soloChunks = [];
+  const soloSnap = await runWatch({
+    task: 'W-SOLO',
+    cwd: repo,
+    once: true,
+    env,
+    createClient: () => { spawned++; return mock.makeClient(); },
+    write: (c) => soloChunks.push(c),
+  });
+  assert.equal(soloSnap.threadId, null);
+  assert.equal(spawned, 0);
+  assert.match(soloChunks.join(''), /单端任务/);
+  runCli(['review', '--task', 'W-SOLO', '--actor', 'codex', '--expected-seq', '0', '--verdict', 'close', '--cwd', repo], env);
+
+  // Bind an existing thread with 3 rich turns (durationMs, long outputTail, error, fileChange).
+  const threadId = randomUUID();
+  const t1 = randomUUID();
+  const t2 = randomUUID();
+  const t3 = randomUUID();
+  const longOutput = `${'x'.repeat(350)}TAIL_MARKER_OK`;
+  mock.threads.set(threadId, { id: threadId, name: 'Watch target', cwd: repo, projectId: null, ephemeral: false, archived: false });
+  mock.turns.set(threadId, [
+    {
+      id: t1,
+      status: 'completed',
+      items: [
+        { type: 'userMessage', id: 'u1', text: 'First analyze step' },
+        { type: 'commandExecution', id: 'c1', command: 'git status', status: 'completed', exitCode: 0, durationMs: 120, aggregatedOutput: 'clean' },
+        { type: 'agentMessage', id: 'a1', text: 'Analysis complete.' },
+      ],
+    },
+    {
+      id: t2,
+      status: 'failed',
+      error: { message: 'lint failed' },
+      items: [
+        { type: 'userMessage', id: 'u2', text: 'Second implement step' },
+        { type: 'commandExecution', id: 'c2', command: 'npm test', status: 'failed', exitCode: 1, durationMs: 2450, aggregatedOutput: longOutput },
+        { type: 'fileChange', id: 'f2', changes: [{ path: 'sum.ts', kind: 'update' }] },
+      ],
+    },
+    {
+      id: t3,
+      status: 'inProgress',
+      items: [
+        { type: 'userMessage', id: 'u3', text: 'Fix lint error' },
+        { type: 'commandExecution', id: 'c3', command: 'npm run build', status: 'inProgress', exitCode: null },
+      ],
+    },
+  ]);
+
+  // First bind t1..t2 while t3 is temporarily completed, then flip t3 to inProgress for live watch test.
+  mock.turns.get(threadId)[2].status = 'completed';
+  const service = new CodeBatonService({ dbPath, createClient: mock.makeClient, pollIntervalMs: 20 });
+  const bound = await service.taskRun({ task: 'W-1', action: 'bind', bindThreadId: threadId }, ctx);
+  assert.equal(bound.status, 'bound_for_review');
+  mock.calls.length = 0;
+
+  // status(includeSummary=true, summaryTurns=3) returns chronological recentTurns + rich command fields without thread/resume.
+  const st = await status(mock.makeClient(), dbPath, 'W-1', ctx, { includeSummary: true, summaryTurns: 3 });
+  assert.equal(st.recentTurns.length, 3);
+  assert.deepEqual(st.recentTurns.map((x) => x.turnId), [t1, t2, t3]);
+  assert.equal(st.recentTurns[0].userPrompt, 'First analyze step');
+  assert.equal(st.recentTurns[0].commands[0].durationMs, 120);
+  assert.equal(st.recentTurns[0].commands[0].outputTail, 'clean');
+  assert.equal(st.recentTurns[1].commands[0].durationMs, 2450);
+  assert.match(st.recentTurns[1].commands[0].outputTail, /^….*TAIL_MARKER_OK$/);
+  assert.equal(st.recentTurns[1].error, 'lint failed');
+  assert.equal(mock.calls.some((c) => c.method === 'thread/resume'), false);
+
+  // Continuous runWatch polls, skips duplicate frames, emits update on change, and never calls thread/resume.
+  mock.turns.get(threadId)[2].status = 'inProgress';
+  const liveChunks = [];
+  let pollCount = 0;
+  const watchSnap = await runWatch({
+    task: 'W-1',
+    cwd: repo,
+    turns: 3,
+    intervalMs: 50,
+    maxIterations: 3,
+    env,
+    createClient: () => {
+      const base = mock.makeClient();
+      return {
+        ...base,
+        async threadTurnsList(p) {
+          pollCount++;
+          if (pollCount === 3) {
+            mock.turns.get(threadId)[2].status = 'completed';
+            mock.turns.get(threadId)[2].items.push({ type: 'agentMessage', id: 'a3', text: 'All green now.' });
+          }
+          return base.threadTurnsList(p);
+        },
+      };
+    },
+    write: (c) => liveChunks.push(c),
+  });
+  assert.equal(watchSnap.turnStatus, 'completed');
+  // Iteration 1 wrote initial frame, iteration 2 was identical (deduped), iteration 3 emitted update!
+  assert.equal(liveChunks.length, 2);
+  assert.match(liveChunks[0], /纯只读监控，不占写锁/);
+  assert.match(liveChunks[0], /TAIL_MARKER_OK/);
+  assert.match(liveChunks[1], /更新/);
+  assert.match(liveChunks[1], /All green now\./);
+  assert.equal(mock.calls.some((c) => c.method === 'thread/resume'), false);
+
+  // JSON watch mode & RPC error resilience.
+  const jsonChunks = [];
+  const errSnap = await runWatch({
+    task: 'W-1',
+    cwd: repo,
+    once: true,
+    json: true,
+    env,
+    createClient: () => ({
+      async threadRead() { throw Error('mock rpc down'); },
+      async threadTurnsList() { throw Error('mock rpc down'); },
+      async close() {},
+    }),
+    write: (c) => jsonChunks.push(c),
+  });
+  assert.match(errSnap.error, /mock rpc down/);
+  assert.equal(JSON.parse(jsonChunks.join('')).error, 'mock rpc down');
+  assert.match(formatWatchSnapshot(errSnap), /读取提示：mock rpc down/);
+
+  // Bundled CLI subprocess watch --once --json on unbound task works end-to-end.
+  const cliPath = join(root, 'scripts/codebaton-cli.mjs');
+  const subOut = JSON.parse(execFileSync(process.execPath, [cliPath, 'watch', '--task', 'UNBOUND-W', '--cwd', repo, '--once', '--json'], {
+    env,
+    encoding: 'utf8',
+  }));
+  assert.equal(subOut.state, 'unbound');
+});
+
+test('P0-1 & P0-2: running_timeout keeps hosted turn alive until task_status converges; pause handles thread-not-found & already-stopped idempotently', async (t) => {
+  const repo = initRepo(t);
+  const dataDir = realpathSync(mkdtempSync(join(tmpdir(), 'codebaton-p0-')));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const dbPath = join(dataDir, 'bridge.sqlite');
+  const mock = createMockCodex();
+  const service = new CodeBatonService({ dbPath, createClient: mock.makeClient, pollIntervalMs: 20 });
+  t.after(() => service.shutdown());
+  const ctx = { conversationId: randomUUID(), workspacePaths: [repo] };
+
+  // 1. P0-1: Turn completes AFTER waitSeconds expires -> must NOT close client or interrupt turn!
+  mock.behavior.completeTurn = true;
+  mock.behavior.completeDelayMs = 200;
+  mock.behavior.onTurnStart = () => {
+    writeFileSync(join(repo, 'sum.ts'), 'export const sum = (a: number, b: number) => a + b;\n');
+  };
+  const closesBefore = mock.calls.filter((c) => c.method === 'client/close').length;
+  const timed = await service.taskRun({
+    task: 'BG-1',
+    action: 'implement',
+    goal: 'long running background edit',
+    waitSeconds: 0.05,
+  }, ctx);
+  assert.equal(timed.status, 'running_timeout');
+  assert.equal(timed.state, 'running');
+  assert.match(timed.nextAction, /task_status/);
+  // Client stayed open while turn is running in background!
+  assert.equal(mock.calls.filter((c) => c.method === 'client/close').length, closesBefore);
+
+  // taskStatus(waitSeconds=2) waits on hosted turn and returns converged review state + closes client!
+  const converged = await service.taskStatus({ task: 'BG-1', waitSeconds: 2, includeSummary: true }, ctx);
+  assert.equal(converged.state, 'review');
+  assert.equal(converged.writer, null);
+  assert.equal(converged.reconciled, true);
+  assert.equal(converged.revisionChanged, false);
+  assert.equal(mock.calls.filter((c) => c.method === 'client/close').length > closesBefore, true);
+
+  // 2. P0-2A: Simulated restart while DB says state='running', Codex turn already 'interrupted' -> task_status auto-reconciles!
+  mock.behavior.completeTurn = false;
+  mock.behavior.onTurnStart = null;
+  const serviceA = new CodeBatonService({ dbPath, createClient: mock.makeClient, pollIntervalMs: 20 });
+  const r2 = await serviceA.taskRun({
+    task: 'BG-1',
+    action: 'resume',
+    expectedSeq: converged.seq,
+    waitSeconds: 0,
+    goal: 'interrupted turn',
+  }, ctx);
+  assert.equal(r2.status, 'running');
+  // Mark Codex turn interrupted externally and query via a fresh service instance (simulating MCP restart).
+  mock.turns.get(r2.threadId).at(-1).status = 'interrupted';
+  const serviceB = new CodeBatonService({ dbPath, createClient: mock.makeClient, pollIntervalMs: 20 });
+  const autoReconciled = await serviceB.taskStatus({ task: 'BG-1', includeSummary: true }, ctx);
+  assert.equal(autoReconciled.state, 'paused');
+  assert.equal(autoReconciled.writer, null);
+  assert.equal(autoReconciled.reconciled, true);
+  assert.match(autoReconciled.nextAction, /expectedSeq/);
+  await serviceA.shutdown();
+
+  // 3. P0-2B: task_pause with explicit turnId on already-stopped turn OR thread-not-found succeeds idempotently without leaving pendingRun!
+  mock.behavior.completeTurn = false;
+  const r3 = await serviceB.taskRun({
+    task: 'BG-1',
+    action: 'resume',
+    expectedSeq: autoReconciled.seq,
+    waitSeconds: 0,
+    goal: 'stale interrupt test',
+  }, ctx);
+  // Fresh serviceC (not hosting the turn) where turn is still marked inProgress in mock, and turnInterrupt throws thread not found while turn becomes interrupted.
+  const serviceC = new CodeBatonService({ dbPath, createClient: mock.makeClient, pollIntervalMs: 20 });
+  mock.behavior.interruptError = 'codex RPC turn/interrupt error (-32600): thread not found: ' + r3.threadId;
+  // First test already-stopped turn with explicit turnId -> skips turnInterrupt completely!
+  mock.turns.get(r3.threadId).at(-1).status = 'interrupted';
+  const pauseAlreadyStopped = await serviceC.taskPause({
+    task: 'BG-1',
+    expectedSeq: r3.seq,
+    turnId: r3.turnId,
+  }, ctx);
+  assert.equal(pauseAlreadyStopped.status, 'paused');
+  assert.equal(pauseAlreadyStopped.confirmedStopped, true);
+
+  // Immediately resume after pause -> MUST NOT fail with needs_inspection!
+  mock.behavior.interruptError = null;
+  mock.behavior.completeTurn = true;
+  mock.behavior.completeDelayMs = 15;
+  const resumedAfterPause = await serviceC.taskRun({
+    task: 'BG-1',
+    action: 'resume',
+    expectedSeq: pauseAlreadyStopped.seq,
+    goal: 'clean resume after idempotent pause',
+  }, ctx);
+  assert.equal(resumedAfterPause.status, 'completed');
+  assert.equal(resumedAfterPause.state, 'review');
+
+  // Also test active turn where turnInterrupt throws 'thread not found' right as turn stops -> idempotent paused!
+  mock.behavior.completeTurn = false;
+  const r4 = await serviceC.taskRun({
+    task: 'BG-1',
+    action: 'resume',
+    expectedSeq: resumedAfterPause.seq,
+    waitSeconds: 0,
+    goal: 'race interrupt',
+  }, ctx);
+  const serviceD = new CodeBatonService({
+    dbPath,
+    createClient: () => {
+      const base = mock.makeClient();
+      return {
+        ...base,
+        async turnInterrupt() {
+          mock.turns.get(r4.threadId).at(-1).status = 'interrupted';
+          throw Error('codex RPC turn/interrupt error (-32600): thread not found: ' + r4.threadId);
+        },
+      };
+    },
+    pollIntervalMs: 20,
+  });
+  const pauseRace = await serviceD.taskPause({
+    task: 'BG-1',
+    expectedSeq: r4.seq,
+    turnId: r4.turnId,
+  }, ctx);
+  assert.equal(pauseRace.status, 'paused');
+  assert.equal(pauseRace.confirmedStopped, true);
+  await serviceB.shutdown();
+  await serviceC.shutdown();
+});
+
+test('P1-1, P1-2, P2-1 & P2-2: extraWritablePaths + networkAccess + revision coverage, reject conflict rollback/replay, includeBrief & tail-preserving summary', async (t) => {
+  const repo = initRepo(t);
+  const sibling = initRepo(t);
+  const siblingPkg = join(sibling, 'pkg');
+  mkdirSync(siblingPkg, { recursive: true });
+  writeFileSync(join(siblingPkg, 'helper.go'), 'package pkg\n');
+  execFileSync('git', ['add', '.'], { cwd: sibling });
+  execFileSync('git', ['commit', '-q', '-m', 'add pkg'], { cwd: sibling });
+
+  // Create gitignored artifacts dir inside main repo.
+  writeFileSync(join(repo, '.gitignore'), 'artifacts/\n');
+  execFileSync('git', ['add', '.gitignore'], { cwd: repo });
+  execFileSync('git', ['commit', '-q', '-m', 'ignore artifacts'], { cwd: repo });
+  const artifactsDir = join(repo, 'artifacts');
+  mkdirSync(artifactsDir, { recursive: true });
+  writeFileSync(join(artifactsDir, 'design.md'), 'v1\n');
+
+  const dataDir = realpathSync(mkdtempSync(join(tmpdir(), 'codebaton-p12-')));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const dbPath = join(dataDir, 'bridge.sqlite');
+  const mock = createMockCodex();
+  const service = new CodeBatonService({ dbPath, createClient: mock.makeClient, pollIntervalMs: 20 });
+  const ctx = { conversationId: randomUUID(), workspacePaths: [repo] };
+
+  // Guardrail rejects dangerous roots like '/' and homedir.
+  await assert.rejects(service.taskRun({ task: 'X-BAD', action: 'analyze', extraWritablePaths: ['/'] }, ctx), /系统根目录/);
+  await assert.rejects(service.taskRun({ task: 'X-BAD', action: 'analyze', extraWritablePaths: [homedir()] }, ctx), /用户主目录/);
+
+  // 1. P1-1: extraWritablePaths & networkAccess persisted, enforced in sandboxPolicy, and surfaced in sandbox capabilities!
+  const impl = await service.taskRun({
+    task: 'CROSS-1',
+    action: 'implement',
+    goal: 'edit sibling repo and run localhost tests',
+    extraWritablePaths: [siblingPkg, artifactsDir],
+    networkAccess: true,
+  }, ctx);
+  assert.equal(impl.status, 'completed');
+  assert.equal(impl.state, 'review');
+  assert.equal(impl.sandbox.networkAccess, true);
+  assert.equal(impl.sandbox.loopbackBindAllowed, true);
+  assert.deepEqual(impl.sandbox.extraWritablePaths, [artifactsDir, siblingPkg].sort());
+  const turnStartCall = mock.calls.find((c) => c.method === 'turn/start');
+  assert.equal(turnStartCall.params.sandboxPolicy.type, 'workspaceWrite');
+  assert.equal(turnStartCall.params.sandboxPolicy.networkAccess, true);
+  assert.equal(turnStartCall.params.sandboxPolicy.writableRoots.includes(siblingPkg), true);
+  assert.equal(turnStartCall.params.sandboxPolicy.writableRoots.includes(artifactsDir), true);
+
+  // Modifying sibling repo OR gitignored artifacts MUST invalidate revision!
+  writeFileSync(join(siblingPkg, 'helper.go'), 'package pkg\n// modified\n');
+  const stSibling = await service.taskStatus({ task: 'CROSS-1' }, ctx);
+  assert.equal(stSibling.revisionChanged, true);
+  await assert.rejects(service.taskReview({
+    task: 'CROSS-1',
+    expectedSeq: impl.seq,
+    verdict: 'pass',
+    revision: impl.revision,
+    turnId: impl.turnId,
+  }, ctx), /代码版本已变化/);
+  writeFileSync(join(siblingPkg, 'helper.go'), 'package pkg\n');
+
+  writeFileSync(join(artifactsDir, 'design.md'), 'v2 updated\n');
+  const stArtifacts = await service.taskStatus({ task: 'CROSS-1' }, ctx);
+  assert.equal(stArtifacts.revisionChanged, true);
+  writeFileSync(join(artifactsDir, 'design.md'), 'v1\n');
+  assert.equal((await service.taskStatus({ task: 'CROSS-1' }, ctx)).revisionChanged, false);
+
+  // 2. P1-2: reject hitting active_writer_conflict MUST NOT consume fixes, keeps state='review', and saves issues for one-click replay!
+  mock.behavior.resumeError = `thread/resume: thread ${impl.threadId} already has an active writer`;
+  const issues = [{ id: 'P0-1', location: 'pkg/helper.go', expected: 'fix bug', actual: 'buggy' }];
+  const rejBlocked = await service.taskReview({
+    task: 'CROSS-1',
+    expectedSeq: impl.seq,
+    verdict: 'reject',
+    revision: impl.revision,
+    turnId: impl.turnId,
+    issues,
+  }, ctx);
+  assert.equal(rejBlocked.status, 'active_writer_conflict');
+  assert.equal(rejBlocked.fixes, 0);
+  assert.equal(rejBlocked.state, 'review');
+  assert.deepEqual(rejBlocked.pendingIssues, issues);
+  assert.match(rejBlocked.nextAction, /未消耗返工次数/);
+
+  // Release lock and retry reject WITHOUT re-supplying issues -> replays saved issues and increments fixes to 1!
+  mock.behavior.resumeError = null;
+  const rejReplay = await service.taskReview({
+    task: 'CROSS-1',
+    expectedSeq: rejBlocked.seq,
+    verdict: 'reject',
+    revision: impl.revision,
+    turnId: impl.turnId,
+  }, ctx);
+  assert.equal(rejReplay.status, 'completed');
+  assert.equal(rejReplay.fixes, 1);
+  const fixTurnCall = mock.calls.filter((c) => c.method === 'turn/start').at(-1);
+  assert.match(fixTurnCall.params.input[0].text, /P0-1/);
+  assert.equal(fixTurnCall.params.sandboxPolicy.networkAccess, true);
+
+  // 3. P2-1 & P2-2: includeBrief defaults false, true returns brief; long agentSummary preserves final conclusion tail!
+  const longAgent = `START_HEADER\n${'middle '.repeat(1200)}\nFINAL_VERIFICATION_TABLE_ALL_69_PASS`;
+  mock.turns.get(impl.threadId).at(-1).items = [{ type: 'agentMessage', id: 'long1', text: longAgent }];
+  const stDefault = await service.taskStatus({ task: 'CROSS-1', includeSummary: true }, ctx);
+  assert.equal(stDefault.brief, undefined);
+  assert.match(stDefault.lastTurnSummary.agentSummary, /^START_HEADER/);
+  assert.match(stDefault.lastTurnSummary.agentSummary, /FINAL_VERIFICATION_TABLE_ALL_69_PASS$/);
+  assert.match(stDefault.lastTurnSummary.agentSummary, /已保留结尾完整结论/);
+  const stWithBrief = await service.taskStatus({ task: 'CROSS-1', includeSummary: true, includeBrief: true }, ctx);
+  assert.match(stWithBrief.brief, /edit sibling repo/);
+});
+
+test('Feedback-2: progress-refreshing idle watchdog, max-duration ceiling, live activity telemetry, and default effort inheritance', async (t) => {
+  const repo = initRepo(t);
+  const dataDir = realpathSync(mkdtempSync(join(tmpdir(), 'codebaton-fb2-')));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const dbPath = join(dataDir, 'bridge.sqlite');
+  const mock = createMockCodex();
+  const ctx = { conversationId: randomUUID(), workspacePaths: [repo] };
+
+  // 1. Effort inheritance across listCandidates -> bind -> status -> resume (omitted) -> resume ("inherit") -> reject (omitted) -> explicit override!
+  const nativeId = randomUUID();
+  const t0 = randomUUID();
+  mock.threads.set(nativeId, {
+    id: nativeId,
+    name: 'High-effort session',
+    cwd: repo,
+    projectId: null,
+    reasoningEffort: 'high',
+    ephemeral: false,
+    archived: false,
+  });
+  mock.turns.set(nativeId, [{ id: t0, status: 'completed', items: [{ type: 'agentMessage', id: 'm0', text: 'initial' }] }]);
+
+  const service = new CodeBatonService({
+    dbPath,
+    createClient: mock.makeClient,
+    pollIntervalMs: 20,
+    idleTimeoutMs: 220,
+    maxTurnDurationMs: 2000,
+  });
+  t.after(() => service.shutdown());
+
+  const cand = await service.taskStatus({ task: 'EFF-1', listCandidates: true }, ctx);
+  assert.equal(cand.candidates[0].reasoningEffort, 'high');
+
+  const bound = await service.taskRun({ task: 'EFF-1', action: 'bind', bindThreadId: nativeId }, ctx);
+  assert.equal(bound.threadEffort, 'high');
+  assert.equal(bound.effectiveEffort, 'high');
+
+  const stBound = await service.taskStatus({ task: 'EFF-1' }, ctx);
+  assert.equal(stBound.threadEffort, 'high');
+  assert.equal(stBound.effectiveEffort, 'high');
+
+  // Resume omitting effort -> turn/start MUST omit effort field and report effectiveEffort='high'.
+  const rOmit = await service.taskRun({ task: 'EFF-1', action: 'resume', expectedSeq: bound.seq, goal: 'keep high' }, ctx);
+  assert.equal(rOmit.threadEffort, 'high');
+  assert.equal(rOmit.effectiveEffort, 'high');
+  const ts1 = mock.calls.filter((c) => c.method === 'turn/start').at(-1);
+  assert.equal('effort' in ts1.params, false);
+
+  // Resume with effort='inherit' -> MUST also omit effort field on turn/start!
+  const rInherit = await service.taskRun({ task: 'EFF-1', action: 'resume', expectedSeq: rOmit.seq, effort: 'inherit', goal: 'explicit inherit' }, ctx);
+  assert.equal(rInherit.threadEffort, 'high');
+  assert.equal(rInherit.effectiveEffort, 'high');
+  const ts2 = mock.calls.filter((c) => c.method === 'turn/start').at(-1);
+  assert.equal('effort' in ts2.params, false);
+
+  // Reject omitting effort -> inherits 'high'.
+  const rRej = await service.taskReview({
+    task: 'EFF-1',
+    expectedSeq: rInherit.seq,
+    verdict: 'reject',
+    revision: rInherit.revision,
+    turnId: rInherit.turnId,
+    issues: [{ expected: 'a', actual: 'b' }],
+  }, ctx);
+  assert.equal(rRej.threadEffort, 'high');
+  assert.equal(rRej.effectiveEffort, 'high');
+  const ts3 = mock.calls.filter((c) => c.method === 'turn/start').at(-1);
+  assert.equal('effort' in ts3.params, false);
+
+  // Explicit override effort='xhigh' -> sends effort='xhigh' and updates thread effort!
+  const rOver = await service.taskRun({ task: 'EFF-1', action: 'resume', expectedSeq: rRej.seq, effort: 'xhigh', goal: 'upgrade' }, ctx);
+  assert.equal(rOver.threadEffort, 'high');
+  assert.equal(rOver.effectiveEffort, 'xhigh');
+  const ts4 = mock.calls.filter((c) => c.method === 'turn/start').at(-1);
+  assert.equal(ts4.params.effort, 'xhigh');
+
+  // 2. Progress-refreshing idle watchdog: continuous Codex progress events keep turn alive PAST idleTimeoutMs (220ms)!
+  mock.behavior.completeTurn = false;
+  const rActive = await service.taskRun({
+    task: 'EFF-1',
+    action: 'resume',
+    expectedSeq: rOver.seq,
+    waitSeconds: 0.04,
+    goal: 'steady long build',
+  }, ctx);
+  assert.equal(rActive.status, 'running_timeout');
+  assert.equal(typeof rActive.lastActivityAt, 'string');
+  assert.equal(typeof rActive.idleSeconds, 'number');
+  assert.equal(rActive.effectiveEffort, 'xhigh');
+
+  // Stream real progress events every 70ms for ~350ms (> 220ms idleTimeoutMs!)
+  const interruptsBefore = mock.calls.filter((c) => c.method === 'turn/interrupt').length;
+  mock.emitNotification('item/started', {
+    threadId: nativeId,
+    item: { type: 'commandExecution', command: 'go test -race ./...' },
+  });
+  for (let i = 0; i < 4; i++) {
+    await new Promise((r) => setTimeout(r, 75));
+    mock.emitNotification('item/commandExecution/outputDelta', { threadId: nativeId, delta: `ok ${i}\n` });
+  }
+  const stLive = await service.taskStatus({ task: 'EFF-1' }, ctx);
+  assert.equal(stLive.state, 'running');
+  assert.equal(stLive.latestActivity, 'command output: go test -race ./...');
+  assert.equal(stLive.activityCount >= 5, true);
+  assert.equal(mock.calls.filter((c) => c.method === 'turn/interrupt').length, interruptsBefore);
+
+  // Complete turn cleanly after refreshing idle timeout!
+  const activeTurn = mock.turns.get(nativeId).at(-1);
+  activeTurn.status = 'completed';
+  mock.emitNotification('turn/completed', { threadId: nativeId, turn: activeTurn });
+  const stDone = await service.taskStatus({ task: 'EFF-1', waitSeconds: 1 }, ctx);
+  assert.equal(stDone.state, 'review');
+
+  // 3. Truly stalled turn (zero progress, only global non-progress noise) triggers idle watchdog auto-interrupt!
+  const rStalled = await service.taskRun({
+    task: 'EFF-1',
+    action: 'resume',
+    expectedSeq: stDone.seq,
+    waitSeconds: 0,
+    goal: 'stalled turn',
+  }, ctx);
+  assert.equal(rStalled.status, 'running');
+  const interruptsBeforeStall = mock.calls.filter((c) => c.method === 'turn/interrupt').length;
+  // Emit global non-progress noise -> must NOT reset idle timer!
+  for (let i = 0; i < 3; i++) {
+    await new Promise((r) => setTimeout(r, 85));
+    mock.emitNotification('account/rateLimits/updated', { remaining: 100 });
+  }
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(mock.calls.filter((c) => c.method === 'turn/interrupt').length > interruptsBeforeStall, true);
+  const stAfterStall = await service.taskStatus({ task: 'EFF-1' }, ctx);
+  assert.equal(stAfterStall.state, 'paused');
+  assert.equal(stAfterStall.writer, null);
+  assert.equal(stAfterStall.turnStatus, 'interrupted');
+
+  // 4. Max total turn duration safety ceiling interrupts even if deltas keep streaming!
+  const cappedService = new CodeBatonService({
+    dbPath,
+    createClient: mock.makeClient,
+    pollIntervalMs: 20,
+    idleTimeoutMs: 5000,
+    maxTurnDurationMs: 200,
+  });
+  t.after(() => cappedService.shutdown());
+  const rCap = await cappedService.taskRun({
+    task: 'EFF-1',
+    action: 'resume',
+    expectedSeq: stAfterStall.seq,
+    waitSeconds: 0,
+    goal: 'runaway infinite loop',
+  }, ctx);
+  assert.equal(rCap.status, 'running');
+  for (let i = 0; i < 6; i++) {
+    await new Promise((r) => setTimeout(r, 50));
+    mock.emitNotification('item/agentMessage/delta', { threadId: nativeId, delta: '.' });
+  }
+  await new Promise((r) => setTimeout(r, 80));
+  const stAfterCap = await cappedService.taskStatus({ task: 'EFF-1' }, ctx);
+  assert.equal(stAfterCap.state, 'paused');
+  assert.equal(stAfterCap.turnStatus, 'interrupted');
+});
+
+test('Feedback-3 P0-1, P0-2, P0-3: never-started crash guard, watchdog interrupt timeout/error convergence, and unhandled-rejection immunity', async (t) => {
+  const repo = initRepo(t);
+  const dataDir = realpathSync(mkdtempSync(join(tmpdir(), 'codebaton-fb3-p0-')));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const dbPath = join(dataDir, 'bridge.sqlite');
+  const mock = createMockCodex();
+  const ctx = { conversationId: randomUUID(), workspacePaths: [repo] };
+
+  // 1. P0-1: Task has last_turn=T1 (completed), then seq=1 fix reserves running with turn_id=NULL and crashes before turnStart!
+  const tid = randomUUID();
+  const t1 = randomUUID();
+  mock.threads.set(tid, { id: tid, cwd: repo, projectId: null, reasoningEffort: 'high', ephemeral: false });
+  mock.turns.set(tid, [{ id: t1, status: 'completed', items: [{ type: 'agentMessage', id: 'm1', text: 'old turn' }] }]);
+
+  const store = TaskStore.open(dbPath);
+  const ws = inspectWorkspace(repo);
+  store.createTask({
+    repo: ws.repo,
+    task: 'CRASH-1',
+    title: 'Crash before turnStart',
+    gemini_id: ctx.conversationId,
+    thread_id: tid,
+    worktree: ws.worktree,
+    branch: ws.branch,
+    base_sha: ws.headSha,
+    state: 'review',
+    last_turn: t1,
+    revision: computeRevision(ws.worktree, ws.headSha).revision,
+  });
+  store.reserveRun({
+    repo: ws.repo,
+    task: 'CRASH-1',
+    expectedSeq: 0,
+    requestId: 'crash-fix-req',
+    actor: 'codex',
+    action: 'fix',
+    writer: 'codex',
+    nextState: 'running',
+    patch: { fixes: 1 },
+  });
+  store.close();
+
+  const freshSvc = new CodeBatonService({ dbPath, createClient: mock.makeClient, pollIntervalMs: 20 });
+  const rec = await freshSvc.taskStatus({ task: 'CRASH-1' }, ctx);
+  // MUST NOT falsely promote never-started seq=1 to 'review', and MUST roll back fixes 1 -> 0!
+  assert.equal(rec.state, 'paused');
+  assert.equal(rec.writer, null);
+  assert.equal(rec.fixes, 0);
+  assert.equal(rec.lastRunStatus, 'unverified');
+  assert.match(rec.lastRunSummary, /turn\/start 完成前/);
+
+  // 2. P0-2A: Watchdog triggers while turnInterrupt succeeds but turn stays stuck 'inProgress' past interruptTimeoutMs -> must still converge DB to paused!
+  const svcTimeout = new CodeBatonService({
+    dbPath,
+    createClient: mock.makeClient,
+    pollIntervalMs: 20,
+    idleTimeoutMs: 120,
+    interruptTimeoutMs: 90,
+  });
+  t.after(() => svcTimeout.shutdown());
+  const cleared = await svcTimeout.taskPause({ task: 'CRASH-1', expectedSeq: rec.seq }, ctx);
+  mock.behavior.completeTurn = false;
+  mock.behavior.interruptClearsActive = false;
+  const rStuck = await svcTimeout.taskRun({
+    task: 'CRASH-1',
+    action: 'resume',
+    expectedSeq: cleared.seq,
+    waitSeconds: 0,
+    goal: 'refuses interrupt',
+  }, ctx);
+  assert.equal(rStuck.status, 'running');
+  const stAfterForced = await svcTimeout.taskStatus({ task: 'CRASH-1', waitSeconds: 2 }, ctx);
+  assert.equal(stAfterForced.state, 'paused');
+  assert.equal(stAfterForced.writer, null);
+  assert.equal(stAfterForced.lastRunStatus, 'interrupted');
+  assert.match(stAfterForced.lastRunSummary, /看门狗已自动中断/);
+
+  // 3. P0-2B: Watchdog triggers while turnInterrupt throws RPC pipe error -> must still forcibly converge DB and clean activeTurns!
+  mock.turns.get(tid).at(-1).status = 'interrupted';
+  mock.behavior.interruptError = 'RPC broken pipe';
+  const rPipe = await svcTimeout.taskRun({
+    task: 'CRASH-1',
+    action: 'resume',
+    expectedSeq: stAfterForced.seq,
+    waitSeconds: 0,
+    goal: 'interrupt rpc error',
+  }, ctx);
+  assert.equal(rPipe.status, 'running');
+  assert.equal(rPipe.seq, stAfterForced.seq + 1);
+  const stAfterPipe = await svcTimeout.taskStatus({ task: 'CRASH-1', waitSeconds: 2 }, ctx);
+  assert.equal(stAfterPipe.state, 'paused');
+  assert.equal(stAfterPipe.writer, null);
+  assert.equal(stAfterPipe.lastRunStatus, 'interrupted');
+  assert.match(stAfterPipe.lastRunSummary, /RPC broken pipe/);
+  mock.behavior.interruptError = null;
+  mock.behavior.interruptClearsActive = true;
+
+  // 4. P0-3: Background finalization error inside donePromise MUST NOT cause UnhandledPromiseRejection!
+  let unhandled = null;
+  const onUnhandled = (err) => { unhandled = err; };
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+
+  const badDbDir = realpathSync(mkdtempSync(join(tmpdir(), 'codebaton-p03-')));
+  t.after(() => rmSync(badDbDir, { recursive: true, force: true }));
+  const badDbPath = join(badDbDir, 'bridge.sqlite');
+  const svcP03 = new CodeBatonService({ dbPath: badDbPath, createClient: mock.makeClient, pollIntervalMs: 20 });
+  mock.behavior.completeTurn = false;
+  const rBg = await svcP03.taskRun({ task: 'BG-ERR', action: 'analyze', waitSeconds: 0, goal: 'crash bg store' }, ctx);
+  rmSync(badDbPath, { force: true });
+  mkdirSync(badDbPath);
+  const bgTurn = mock.turns.get(rBg.threadId).at(-1);
+  bgTurn.status = 'completed';
+  mock.emitNotification('turn/completed', { threadId: rBg.threadId, turn: bgTurn });
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(unhandled, null);
+});
+
+test('Feedback-3 P1-1..P1-5, P1-7 & P2-1..P2-4: read-only status isolation, Desktop re-review, monorepo subdir, silent cmd watchdog, pre-turnStart rollback, sensitive path block & closed guard', async (t) => {
+  const repo = initRepo(t);
+  const subApp = join(repo, 'packages', 'app');
+  mkdirSync(subApp, { recursive: true });
+  writeFileSync(join(subApp, 'index.ts'), 'export const v = 1;\n');
+  execFileSync('git', ['add', '.'], { cwd: repo });
+  execFileSync('git', ['commit', '-q', '-m', 'add monorepo subdir'], { cwd: repo });
+
+  const sibling = initRepo(t);
+  const dataDir = realpathSync(mkdtempSync(join(tmpdir(), 'codebaton-fb3-p1-')));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const dbPath = join(dataDir, 'bridge.sqlite');
+  const env = { ...process.env, CODEBATON_DATA_DIR: dataDir };
+  const mock = createMockCodex();
+
+  let clientSeq = 0;
+  const clientReadClients = [];
+  const createTrackedClient = () => {
+    const cid = ++clientSeq;
+    const base = mock.makeClient();
+    return {
+      ...base,
+      async threadRead(p) {
+        clientReadClients.push(cid);
+        return base.threadRead(p);
+      },
+    };
+  };
+
+  // 1. P1-3: Monorepo subdirectory workspace -> sandbox stays scoped to subApp (NOT parent repo!), and taskStatus finds it!
+  const subCtx = { conversationId: randomUUID(), workspacePaths: [subApp] };
+  const svc = new CodeBatonService({
+    dbPath,
+    createClient: createTrackedClient,
+    pollIntervalMs: 20,
+    idleTimeoutMs: 140,
+    commandIdleTimeoutMs: 420,
+    maxTurnDurationMs: 2500,
+  });
+  t.after(() => svc.shutdown());
+
+  // P1-7: Sensitive directory blacklist & missing path friendly error.
+  await assert.rejects(svc.taskRun({ task: 'MONO-1', action: 'analyze', extraWritablePaths: ['/nonexistent-cb-path-xyz'] }, subCtx), /路径不存在/);
+  await assert.rejects(svc.taskRun({ task: 'MONO-1', action: 'analyze', extraWritablePaths: [dataDir] }, subCtx), /状态库目录/);
+  await assert.rejects(svc.taskRun({ task: 'MONO-1', action: 'analyze', extraWritablePaths: ['/etc'] }, subCtx), /系统配置目录/);
+
+  const monoImpl = await svc.taskRun({ task: 'MONO-1', action: 'implement', goal: 'work in packages/app' }, subCtx);
+  assert.equal(monoImpl.status, 'completed');
+  assert.equal(monoImpl.state, 'review');
+  assert.deepEqual(monoImpl.sandbox.writableRoots, [subApp]);
+  assert.equal(monoImpl.sandbox.networkScope, 'none');
+  assert.equal(mock.calls.find((c) => c.method === 'thread/start').params.cwd, subApp);
+
+  const monoSt = await svc.taskStatus({ task: 'MONO-1' }, subCtx);
+  assert.equal(monoSt.state, 'review');
+  assert.equal(monoSt.threadId, monoImpl.threadId);
+
+  // 2. P1-4 (silent long command + unknown future progress event) & P1-1 (independent read-only client during running).
+  mock.behavior.completeTurn = false;
+  clientReadClients.length = 0;
+  const rCmd = await svc.taskRun({
+    task: 'MONO-1',
+    action: 'resume',
+    expectedSeq: monoSt.seq,
+    waitSeconds: 0.04,
+    goal: 'run silent go test',
+  }, subCtx);
+  const writerClientId = clientSeq;
+  assert.equal(rCmd.status, 'running_timeout');
+  mock.emitNotification('item/started', { threadId: monoImpl.threadId, item: { type: 'commandExecution', command: 'go test -race ./...' } });
+  await new Promise((r) => setTimeout(r, 200));
+  const stMid = await svc.taskStatus({ task: 'MONO-1' }, subCtx);
+  assert.equal(stMid.state, 'running');
+  assert.equal(stMid.currentCommand, 'go test -race ./...');
+  assert.equal(clientReadClients.some((id) => id !== writerClientId), true);
+  const countBefore = stMid.activityCount;
+  mock.emitNotification('item/webSearch/progress', { threadId: monoImpl.threadId, query: 'docs' });
+  assert.equal((await svc.taskStatus({ task: 'MONO-1' }, subCtx)).activityCount > countBefore, true);
+
+  const activeCmdTurn = mock.turns.get(monoImpl.threadId).at(-1);
+  activeCmdTurn.status = 'completed';
+  mock.emitNotification('turn/completed', { threadId: monoImpl.threadId, turn: activeCmdTurn });
+  const stCmdDone = await svc.taskStatus({ task: 'MONO-1', waitSeconds: 1 }, subCtx);
+  assert.equal(stCmdDone.state, 'review');
+
+  // 3. P1-5 & P2-4: Pre-turnStart error on reject rolls back fixes & saves pendingIssues; intervening pause does NOT break replay; reject accepts extraWritablePaths & networkAccess!
+  mock.behavior.completeTurn = true;
+  mock.behavior.resumeError = 'transient RPC resume timeout';
+  const savedIssues = [{ id: 'F-1', expected: 'fix edge', actual: 'broken' }];
+  await assert.rejects(svc.taskReview({
+    task: 'MONO-1',
+    expectedSeq: stCmdDone.seq,
+    verdict: 'reject',
+    revision: stCmdDone.revision,
+    turnId: stCmdDone.lastTurn,
+    issues: savedIssues,
+  }, subCtx), /transient RPC resume timeout/);
+  const stAfterPreErr = await svc.taskStatus({ task: 'MONO-1' }, subCtx);
+  assert.equal(stAfterPreErr.state, 'review');
+  assert.equal(stAfterPreErr.fixes, 0);
+  assert.equal(stAfterPreErr.lastRunStatus, 'failed');
+
+  mock.behavior.resumeError = null;
+  const pausedMid = await svc.taskPause({ task: 'MONO-1', expectedSeq: stAfterPreErr.seq, reason: 'intervening pause' }, subCtx);
+  const replayed = await svc.taskReview({
+    task: 'MONO-1',
+    expectedSeq: pausedMid.seq,
+    verdict: 'reject',
+    revision: stCmdDone.revision,
+    turnId: stCmdDone.lastTurn,
+    extraWritablePaths: [sibling],
+    networkAccess: true,
+  }, subCtx);
+  assert.equal(replayed.status, 'completed');
+  assert.equal(replayed.fixes, 1);
+  assert.equal(replayed.sandbox.networkScope, 'full');
+  assert.equal(replayed.sandbox.writableRoots.includes(sibling), true);
+
+  // 4. P1-2: User edits code & completes a new turn in Codex Desktop -> agy read-only re-review with new turnId + revision SUCCEEDS!
+  writeFileSync(join(subApp, 'index.ts'), 'export const v = 2;\n');
+  const desktopTurnId = randomUUID();
+  mock.turns.get(monoImpl.threadId).push({
+    id: desktopTurnId,
+    status: 'completed',
+    items: [{ type: 'agentMessage', id: 'dt1', text: 'fixed in desktop' }],
+  });
+  const stDesktop = await svc.taskStatus({ task: 'MONO-1' }, subCtx);
+  assert.equal(stDesktop.lastTurn, desktopTurnId);
+  assert.equal(stDesktop.revisionChanged, true);
+  await assert.rejects(svc.taskReview({
+    task: 'MONO-1',
+    expectedSeq: replayed.seq,
+    verdict: 'pass',
+    revision: stDesktop.currentRevision,
+    turnId: replayed.turnId,
+  }, subCtx), /轮次已变化/);
+  const desktopPassed = await svc.taskReview({
+    task: 'MONO-1',
+    expectedSeq: replayed.seq,
+    verdict: 'pass',
+    revision: stDesktop.currentRevision,
+    turnId: desktopTurnId,
+    reviewKind: 'independent',
+    evidence: 'verified desktop fix',
+  }, subCtx);
+  assert.equal(desktopPassed.status, 'passed');
+  assert.equal(desktopPassed.turnId, desktopTurnId);
+
+  // 5. P2-1: CLI status/watch expose sandbox & threadEffort, CLI pause on Codex task includes honest note.
+  const cliSt = runCli(['status', '--task', 'MONO-1', '--cwd', subApp], env);
+  assert.equal(cliSt.sandbox.networkAccess, true);
+  const cliWatch = await runWatch({ task: 'MONO-1', cwd: subApp, once: true, env, createClient: mock.makeClient, write: () => {} });
+  assert.equal(cliWatch.threadEffort, 'high');
+  assert.equal(cliWatch.sandbox.networkScope, 'full');
+  const cliPause = runCli(['pause', '--task', 'MONO-1', '--actor', 'human', '--expected-seq', String(desktopPassed.seq), '--cwd', subApp], env);
+  assert.match(cliPause.note, /不会向正在运行的 Codex/);
+
+  // 6. P2-3: Closed task blocks subsequent taskPause and taskReview cleanly!
+  const closed = await svc.taskReview({ task: 'MONO-1', expectedSeq: cliPause.seq, verdict: 'close' }, subCtx);
+  assert.equal(closed.state, 'closed');
+  await assert.rejects(svc.taskPause({ task: 'MONO-1', expectedSeq: closed.seq }, subCtx), /已关闭/);
+  await assert.rejects(svc.taskReview({
+    task: 'MONO-1',
+    expectedSeq: closed.seq,
+    verdict: 'pass',
+    revision: stDesktop.currentRevision,
+    turnId: desktopTurnId,
+  }, subCtx), /已关闭/);
 });

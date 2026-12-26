@@ -143,6 +143,8 @@ export interface CodexThread {
   preview?: string;
   cwd?: string;
   projectId?: string | null;
+  model?: string | null;
+  reasoningEffort?: string | null;
   ephemeral?: boolean | null;
   source?: unknown;
   threadSource?: string | null;
@@ -155,6 +157,9 @@ export interface CodexThread {
 export interface CodexTurn {
   id: string;
   status?: string;
+  startedAt?: number | null;
+  completedAt?: number | null;
+  durationMs?: number | null;
   items?: CodexThreadItem[];
   error?: { message?: string; codexErrorInfo?: unknown } | null;
 }
@@ -295,6 +300,17 @@ export type UserInput =
   | { type: "text"; text: string }
   | { type: "localImage"; path: string };
 
+export type SandboxPolicy =
+  | { type: "readOnly"; networkAccess?: boolean }
+  | {
+      type: "workspaceWrite";
+      writableRoots?: string[];
+      networkAccess?: boolean;
+      excludeSlashTmp?: boolean;
+      excludeTmpdirEnvVar?: boolean;
+    }
+  | { type: "dangerFullAccess" };
+
 export interface TurnStartParams {
   threadId: string;
   collaborationMode?: CollaborationMode | null;
@@ -305,6 +321,7 @@ export interface TurnStartParams {
   summary?: "auto" | "concise" | "detailed" | "none" | null;
   approvalPolicy?: AskForApproval | null;
   approvalsReviewer?: ApprovalsReviewer | null;
+  sandboxPolicy?: SandboxPolicy | null;
   outputSchema?: Record<string, unknown> | null;
 }
 

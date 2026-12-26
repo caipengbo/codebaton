@@ -50,7 +50,11 @@ const ALLOWED_CODEX_ENV = new Set([
   "http_proxy", "https_proxy", "all_proxy", "no_proxy",
   "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
   "SSH_AUTH_SOCK", "GIT_SSH_COMMAND",
+  "GOPROXY", "GOPRIVATE", "GONOSUMDB", "GOPATH", "GOCACHE", "GOMODCACHE", "GOROOT", "GOTOOLCHAIN",
+  "CARGO_HOME", "RUSTUP_HOME", "VIRTUAL_ENV", "UV_CACHE_DIR", "PIP_INDEX_URL",
+  "JAVA_HOME", "NVM_DIR", "PYENV_ROOT", "HOMEBREW_PREFIX",
 ]);
+const MAX_STDERR_TAIL_BYTES = 4096;
 
 export function buildCodexEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const clean: NodeJS.ProcessEnv = {};
@@ -180,9 +184,20 @@ export class CodexAppServerClient implements CodexClient {
     const rl = readline.createInterface({ input: proc.stdout });
     rl.on("line", (line) => this.handleLine(line));
 
-    proc.stderr.on("data", () => {
-      // Suppress stderr noise on stdout MCP channel; RPC errors surface explicitly.
+    let stderrTail = "";
+    proc.stderr.on("data", (chunk: Buffer | string) => {
+      // Keep bounded stderr tail for diagnostics without leaking noise to MCP stdout.
+      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      stderrTail += text;
+      if (stderrTail.length > MAX_STDERR_TAIL_BYTES) {
+        stderrTail = stderrTail.slice(-MAX_STDERR_TAIL_BYTES);
+      }
     });
+
+    const formatStderrSuffix = () => {
+      const cleaned = stderrTail.trim();
+      return cleaned ? ` | stderr: ${cleaned.slice(-500)}` : "";
+    };
 
     const rejectAll = (err: Error) => {
       for (const [id, entry] of this.pending.entries()) {
@@ -197,7 +212,7 @@ export class CodexAppServerClient implements CodexClient {
         this.proc = null;
       }
       rl.close();
-      rejectAll(new Error(`codex app-server failed to start: ${err.message}`));
+      rejectAll(new Error(`codex app-server failed to start: ${err.message}${formatStderrSuffix()}`));
     });
 
     proc.once("exit", (code, signal) => {
@@ -205,11 +220,13 @@ export class CodexAppServerClient implements CodexClient {
         this.proc = null;
       }
       rl.close();
-      rejectAll(
-        new Error(
-          `codex app-server exited unexpectedly (code=${code ?? "null"}, signal=${signal ?? "null"})`,
-        ),
-      );
+      const errMsg = `codex app-server exited unexpectedly (code=${code ?? "null"}, signal=${signal ?? "null"})${formatStderrSuffix()}`;
+      rejectAll(new Error(errMsg));
+      if (this.activeTurns > 0) {
+        for (const handler of this.notificationHandlers) {
+          handler("$codebaton/clientExited", { code, signal, message: errMsg });
+        }
+      }
     });
 
     const initResult = (await this.sendRequestRaw("initialize", {

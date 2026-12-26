@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="0.1.0"
+VERSION="0.1.1"
 REPO="${CODEBATON_REPO:-caipengbo/codebaton}"
 DEST="${CODEBATON_PLUGIN_DIR:-$HOME/.gemini/config/plugins/codebaton}"
 FROM_SOURCE=""

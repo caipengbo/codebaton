@@ -31,14 +31,14 @@ curl -fsSL https://raw.githubusercontent.com/caipengbo/codebaton/main/install.sh
 
 ### 方式 B：下载 Release 压缩包安装
 
-从 [Releases](https://github.com/caipengbo/codebaton/releases) 下载 `codebaton-v0.1.0.zip`（约 250 KB，免 `npm install`）：
+从 [Releases](https://github.com/caipengbo/codebaton/releases) 下载 `codebaton-v0.1.1.zip`（约 250 KB，免 `npm install`）：
 
 ```bash
 # 直接通过压缩包安装
-./install.sh --from codebaton-v0.1.0.zip
+./install.sh --from codebaton-v0.1.1.zip
 
 # 或解压后运行其中的安装脚本 / agy CLI
-unzip codebaton-v0.1.0.zip
+unzip codebaton-v0.1.1.zip
 ./codebaton/install.sh
 ```
 
@@ -60,8 +60,16 @@ node ~/.gemini/config/plugins/codebaton/scripts/codebaton-cli.mjs doctor
    > `[CTS-042]` 需求是…… 请和 Codex 各自独立设计方案，交叉评审达成一致后再让 Codex 实现、你来独立 Review，直到可以给我审核。
 2. **先在 Codex 改完代码 → 切到 agy 独立 Review**：
    > 我刚在 Codex 里改完 `[CTS-042]`，帮我列出本目录候选线程让我确认后绑定，独立 Review 一下；有问题打回原线程返工。
-3. **在 agy 内查看 Codex 执行详情（不用切窗口）**：
-   > 查看 `[CTS-042]` 最新状态和 Codex 上一轮执行的命令、改动文件与结论摘要。
+3. **在 agy 内或终端只读查看 Codex 执行进度（不抢写锁、不用切进桌面端）**：
+   - 在 agy 里直接说：
+     > 查看 `[CTS-042]` 最新状态和 Codex 最近 3 轮执行的命令、输出与改动文件。
+   - 或在终端开一个纯只读实时看板（只调用 `thread/read` 与 `thread/turns/list`，**永不占写锁**）：
+     ```bash
+     node ~/.gemini/config/plugins/codebaton/scripts/codebaton-cli.mjs watch --task CTS-042
+     # 仅查看一次快照 / 输出 JSON：
+     node ~/.gemini/config/plugins/codebaton/scripts/codebaton-cli.mjs watch --task CTS-042 --once
+     ```
+   *(提示：你可以一直开着 Codex 桌面端处理其他会话；但请勿在桌面端点开当前正在由 agy 调度的这条会话，否则桌面端会缓存其写锁，需要彻底 `⌘Q` 退出桌面端才会释放。)*
 4. **收口清理侧边栏**：
    > `[CTS-042]` 没问题了，关闭任务吧。
    *(释放目录占用并默认调用官方 `thread/archive` 归档 Codex 线程，不删除历史记录。)*
@@ -76,6 +84,9 @@ node ~/.gemini/config/plugins/codebaton/scripts/codebaton-cli.mjs doctor
 ## 架构与数据路径
 
 - **MCP 工具（全部 eager）**：`task_status`、`task_run`、`task_pause`、`task_review`，由原生 `PreToolUse` Hook（`scripts/context.mjs`）自动注入 `rootConversationId ?? conversationId` 与 `workspacePaths`。
+  - **两层超时解耦（分段等待 + 进度刷新空闲看门狗）**：`task_run` / `task_review(reject)` 的 `waitSeconds` 上限为 120s（避开 MCP 180s 超时），到期返回 `running_timeout` + 实时活跃进度（`lastActivityAt`、`idleSeconds`、`latestActivity`）且**绝不中断**后台轮次；后台看门狗持续监听 Codex 进度事件自动续期，仅在连续无进度超过 `idleTimeoutSeconds`（默认 240s）或总时长超过 `maxTurnDurationSeconds`（默认 1800s）时才自动中断卡死轮次。
+  - **默认继承原 Session `effort`**：调用 `task_run` / `task_review(reject)` 省略 `effort` 或传 `"inherit"` 时，自动沿用原 Codex 线程既有 `reasoningEffort`（不覆盖、不降档），并在 `task_run` / `task_status` 中透出 `threadEffort` 与 `effectiveEffort`。
+  - **跨目录与测试网络沙箱**：涉及相邻仓库或 gitignored 产物目录时，可在 `task_run` 或 `task_review(reject)` 声明 `extraWritablePaths: [...]`（禁止系统目录、敏感凭据目录及状态库目录；同时纳入 Codex 沙箱可写根目录与 `revision` 摘要计算）；需要本地 `127.0.0.1` 端口测试时可按任务显式传 `networkAccess: true`（默认关闭；注意当前 Codex 沙箱下 `true` 会开放完整出网能力且在任务内持续生效，测完建议显式传 `networkAccess: false` 关闭）。
 - **共享任务库 `bridge.sqlite` 解析顺序**：`CODEBATON_DATA_DIR` → `PLUGIN_DATA` → `XDG_DATA_HOME/codebaton` → 全局安装时自动对齐 `~/.gemini/antigravity/plugin_data/codebaton`（未全局安装时使用 `~/.local/share/codebaton`），保证全局 MCP 与单端 CLI 零配置读写同一份库。只读查询不建目录、不建库。
 
 ---

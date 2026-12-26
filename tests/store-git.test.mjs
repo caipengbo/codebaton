@@ -275,13 +275,18 @@ test('git inspectWorkspace & computeRevision track worktrees, unborn branches, s
   assert.equal(wtInfo.branch, 'feat-1');
 });
 
-test('buildCodexEnv strips unrelated secrets and CodexAppServerClient rejects spawn ENOENT cleanly', async () => {
+test('buildCodexEnv preserves dev toolchain vars, strips secrets, captures stderr tail, and git handles deleted extraPath & oversized untracked files', async (t) => {
   const clean = buildCodexEnv({
     PATH: '/usr/bin',
     HOME: '/Users/test',
     LC_ALL: 'en_US.UTF-8',
     CODEX_HOME: '/Users/test/.codex',
     HTTPS_PROXY: 'http://127.0.0.1:7890',
+    GOPROXY: 'https://goproxy.cn,direct',
+    GOPATH: '/Users/test/go',
+    CARGO_HOME: '/Users/test/.cargo',
+    VIRTUAL_ENV: '/Users/test/.venv',
+    JAVA_HOME: '/Library/Java/Home',
     ANTIGRAVITY_CSRF_TOKEN: 'secret-csrf',
     ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:5387',
     CODEX_SESSION_ID: 'sess-1',
@@ -294,6 +299,11 @@ test('buildCodexEnv strips unrelated secrets and CodexAppServerClient rejects sp
   assert.equal(clean.LC_ALL, 'en_US.UTF-8');
   assert.equal(clean.CODEX_HOME, '/Users/test/.codex');
   assert.equal(clean.HTTPS_PROXY, 'http://127.0.0.1:7890');
+  assert.equal(clean.GOPROXY, 'https://goproxy.cn,direct');
+  assert.equal(clean.GOPATH, '/Users/test/go');
+  assert.equal(clean.CARGO_HOME, '/Users/test/.cargo');
+  assert.equal(clean.VIRTUAL_ENV, '/Users/test/.venv');
+  assert.equal(clean.JAVA_HOME, '/Library/Java/Home');
   assert.equal(clean.ANTIGRAVITY_CSRF_TOKEN, undefined);
   assert.equal(clean.ANTIGRAVITY_LS_ADDRESS, undefined);
   assert.equal(clean.CODEX_SESSION_ID, undefined);
@@ -302,6 +312,7 @@ test('buildCodexEnv strips unrelated secrets and CodexAppServerClient rejects sp
   assert.equal(clean.OPENAI_API_KEY, undefined);
   assert.equal(clean.GITHUB_TOKEN, undefined);
 
+  // Spawn ENOENT fails cleanly.
   const client = new CodexAppServerClient({
     codexBin: '/nonexistent/codex-binary-for-test',
     clientName: 'codebaton',
@@ -312,4 +323,50 @@ test('buildCodexEnv strips unrelated secrets and CodexAppServerClient rejects sp
   });
   await assert.rejects(client.threadRead({ threadId: randomUUID() }), /failed to start|exited unexpectedly/);
   await client.close();
+
+  // Exit error includes stderr diagnostic tail (P2-2).
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'codebaton-stderr-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fakeBin = join(dir, 'fail-codex.sh');
+  writeFileSync(fakeBin, '#!/bin/sh\necho "AUTH_ERR_DIAG_42" >&2\nexit 1\n', { mode: 0o755 });
+  const failClient = new CodexAppServerClient({
+    codexBin: fakeBin,
+    clientName: 'codebaton',
+    clientTitle: 'CodeBaton',
+    clientVersion: '0.1.0',
+    idleTtlMs: 1000,
+    rpcTimeoutMs: 2000,
+  });
+  await assert.rejects(failClient.threadRead({ threadId: randomUUID() }), /AUTH_ERR_DIAG_42/);
+  await failClient.close();
+
+  // P1-6: computeRevision handles deleted extraPath cleanly, skips build dirs (dist/target/.venv), and rejects >16MB untracked files without OOM.
+  const repo = initGitRepo(t);
+  writeFileSync(join(repo, 'base.txt'), 'ok\n');
+  execFileSync('git', ['add', '.'], { cwd: repo });
+  execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repo });
+  const baseSha = inspectWorkspace(repo).headSha;
+
+  const extraDir = join(dir, 'extra-artifacts');
+  mkdirSync(join(extraDir, 'dist'), { recursive: true });
+  mkdirSync(join(extraDir, 'target'), { recursive: true });
+  writeFileSync(join(extraDir, 'report.md'), 'v1\n');
+  writeFileSync(join(extraDir, 'dist', 'bundle.bin'), 'ignored-build-output\n');
+  const revWithExtra = computeRevision(repo, baseSha, [extraDir]);
+  assert.equal(revWithExtra.ok, true);
+  // Modifying skipped build dir does NOT disturb revision!
+  writeFileSync(join(extraDir, 'dist', 'bundle.bin'), 'changed-build-output\n');
+  assert.equal(computeRevision(repo, baseSha, [extraDir]).revision, revWithExtra.revision);
+  // Deleting extraDir does NOT throw ENOENT; instead produces a distinct deterministic missing-path revision!
+  rmSync(extraDir, { recursive: true, force: true });
+  const revMissing = computeRevision(repo, baseSha, [extraDir]);
+  assert.equal(revMissing.ok, true);
+  assert.notEqual(revMissing.revision, revWithExtra.revision);
+
+  // Single untracked file >16MB returns clear actionable error instead of OOM.
+  const hugeFile = join(repo, 'huge.bin');
+  writeFileSync(hugeFile, Buffer.alloc(17 * 1024 * 1024, 0));
+  const revHuge = computeRevision(repo, baseSha);
+  assert.equal(revHuge.ok, false);
+  assert.match(revHuge.reason, /\.gitignore/);
 });

@@ -28,6 +28,7 @@ export interface TaskRecord {
   review_kind: ReviewKind;
   brief: string | null;
   evidence: string | null;
+  sandbox_config: string | null;
 }
 
 export interface RunRecord {
@@ -59,6 +60,7 @@ export interface CreateTaskInput {
   review_kind?: ReviewKind;
   brief?: string | null;
   evidence?: string | null;
+  sandbox_config?: string | null;
 }
 
 export interface TaskPatch {
@@ -76,6 +78,7 @@ export interface TaskPatch {
   review_kind?: ReviewKind;
   brief?: string | null;
   evidence?: string | null;
+  sandbox_config?: string | null;
 }
 
 export interface ReserveRunInput {
@@ -128,6 +131,7 @@ CREATE TABLE tasks (
   review_kind TEXT NOT NULL DEFAULT 'pending' CHECK (review_kind IN ('pending','self','independent','human')),
   brief TEXT,
   evidence TEXT,
+  sandbox_config TEXT,
   PRIMARY KEY (repo, task)
 )`;
 
@@ -155,11 +159,11 @@ CREATE TABLE IF NOT EXISTS runs (
 )`;
 
 const TASK_COLS =
-  "repo, task, title, gemini_id, thread_id, project_id, worktree, branch, base_sha, state, writer, seq, fixes, last_turn, revision, review_kind, brief, evidence";
+  "repo, task, title, gemini_id, thread_id, project_id, worktree, branch, base_sha, state, writer, seq, fixes, last_turn, revision, review_kind, brief, evidence, sandbox_config";
 const RUN_COLS = "repo, task, seq, request_id, actor, action, turn_id, status, summary";
 const PATCH_KEYS: ReadonlyArray<keyof TaskPatch> = [
   "title", "gemini_id", "thread_id", "project_id", "branch", "base_sha",
-  "state", "writer", "fixes", "last_turn", "revision", "review_kind", "brief", "evidence",
+  "state", "writer", "fixes", "last_turn", "revision", "review_kind", "brief", "evidence", "sandbox_config",
 ];
 
 function normalizeTaskRow(raw: Record<string, unknown>): TaskRecord {
@@ -182,6 +186,7 @@ function normalizeTaskRow(raw: Record<string, unknown>): TaskRecord {
     review_kind: (typeof raw.review_kind === "string" ? raw.review_kind : "pending") as ReviewKind,
     brief: typeof raw.brief === "string" ? raw.brief : null,
     evidence: typeof raw.evidence === "string" ? raw.evidence : null,
+    sandbox_config: typeof raw.sandbox_config === "string" ? raw.sandbox_config : null,
   };
 }
 
@@ -230,13 +235,31 @@ export function readTasksReadOnly(dbPath: string, task: string, canonicalRoots: 
     if (!cols.size) return [];
     const selectList = ["repo", "task", "title", "gemini_id", "thread_id", "project_id",
       "worktree", "branch", "base_sha", "state", "writer", "seq", "fixes",
-      "last_turn", "revision", "review_kind", "brief", "evidence"]
+      "last_turn", "revision", "review_kind", "brief", "evidence", "sandbox_config"]
       .filter((c) => cols.has(c))
       .join(", ");
     const rows = db.prepare(`SELECT ${selectList} FROM tasks WHERE task = ?`).all(task) as Array<Record<string, unknown>>;
     return rows
       .filter((row) => canonicalRoots.has(String(row.worktree)))
       .map(normalizeTaskRow);
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Pure read-only lookup for a task's latest run record. Never creates or mutates SQLite.
+ */
+export function readLatestRunReadOnly(dbPath: string, repo: string, task: string): RunRecord | null {
+  if (!existsSync(dbPath)) return null;
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const cols = tableColumns(db, "runs");
+    if (!cols.size || !cols.has("actor")) return null;
+    const row = db
+      .prepare(`SELECT ${RUN_COLS} FROM runs WHERE repo = ? AND task = ? ORDER BY seq DESC LIMIT 1`)
+      .get(repo, task) as Record<string, unknown> | undefined;
+    return row ? normalizeRunRow(row) : null;
   } finally {
     db.close();
   }
@@ -305,7 +328,7 @@ export class TaskStore {
         db.exec(RUNS_SCHEMA);
 
         const insTask = db.prepare(
-          `INSERT INTO tasks (${TASK_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO tasks (${TASK_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         );
         for (const r of existingTasks) {
           const n = normalizeTaskRow({
@@ -321,11 +344,12 @@ export class TaskStore {
             review_kind: has("review_kind") ? r.review_kind : "pending",
             brief: has("brief") ? r.brief : null,
             evidence: has("evidence") ? r.evidence : null,
+            sandbox_config: has("sandbox_config") ? r.sandbox_config : null,
           });
           insTask.run(
             n.repo, n.task, n.title, n.gemini_id, n.thread_id, n.project_id,
             n.worktree, n.branch, n.base_sha, n.state, n.writer, n.seq, n.fixes,
-            n.last_turn, n.revision, n.review_kind, n.brief, n.evidence,
+            n.last_turn, n.revision, n.review_kind, n.brief, n.evidence, n.sandbox_config,
           );
         }
 
@@ -360,14 +384,18 @@ export class TaskStore {
       return;
     }
 
-    // Ensure runs table & partial index exist even if tasks already migrated.
+    // Ensure optional columns, runs table, and partial indexes exist without rebuilding existing v1.1 tables.
     const runsCols = tableColumns(db, "runs");
-    if (runsCols.size === 0 || !runsCols.has("actor")) {
+    const needSandboxCol = !cols.has("sandbox_config");
+    if (needSandboxCol || runsCols.size === 0 || !runsCols.has("actor")) {
       db.exec("BEGIN IMMEDIATE;");
       try {
+        if (needSandboxCol) {
+          db.exec("ALTER TABLE tasks ADD COLUMN sandbox_config TEXT;");
+        }
         if (runsCols.size === 0) {
           db.exec(RUNS_SCHEMA);
-        } else {
+        } else if (!runsCols.has("actor")) {
           db.exec("ALTER TABLE runs ADD COLUMN actor TEXT NOT NULL DEFAULT 'codex';");
         }
         db.exec(WORKTREE_INDEX);
@@ -459,7 +487,7 @@ export class TaskStore {
         throw Error(`工作目录已被未关闭任务 ${active.task} 占用，请使用独立 worktree 或先关闭原任务。`);
       }
       this.db.prepare(
-        `INSERT INTO tasks (${TASK_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)`,
+        `INSERT INTO tasks (${TASK_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)`,
       ).run(
         input.repo,
         input.task,
@@ -477,6 +505,7 @@ export class TaskStore {
         input.review_kind ?? "pending",
         input.brief ?? null,
         input.evidence ?? null,
+        input.sandbox_config ?? null,
       );
       return this.getTask(input.repo, input.task)!;
     });

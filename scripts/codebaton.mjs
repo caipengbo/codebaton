@@ -3912,50 +3912,50 @@ var require_fast_uri = __commonJS({
       schemelessOptions.skipEscape = true;
       return serialize(resolved, schemelessOptions);
     }
-    function resolveComponent(base, relative2, options, skipNormalization) {
+    function resolveComponent(base, relative3, options, skipNormalization) {
       const target = {};
       if (!skipNormalization) {
         base = parse3(serialize(base, options), options);
-        relative2 = parse3(serialize(relative2, options), options);
+        relative3 = parse3(serialize(relative3, options), options);
       }
       options = options || {};
-      if (!options.tolerant && relative2.scheme) {
-        target.scheme = relative2.scheme;
-        target.userinfo = relative2.userinfo;
-        target.host = relative2.host;
-        target.port = relative2.port;
-        target.path = removeDotSegments(relative2.path || "");
-        target.query = relative2.query;
+      if (!options.tolerant && relative3.scheme) {
+        target.scheme = relative3.scheme;
+        target.userinfo = relative3.userinfo;
+        target.host = relative3.host;
+        target.port = relative3.port;
+        target.path = removeDotSegments(relative3.path || "");
+        target.query = relative3.query;
       } else {
-        if (relative2.userinfo !== void 0 || relative2.host !== void 0 || relative2.port !== void 0) {
-          target.userinfo = relative2.userinfo;
-          target.host = relative2.host;
-          target.port = relative2.port;
-          target.path = removeDotSegments(relative2.path || "");
-          target.query = relative2.query;
+        if (relative3.userinfo !== void 0 || relative3.host !== void 0 || relative3.port !== void 0) {
+          target.userinfo = relative3.userinfo;
+          target.host = relative3.host;
+          target.port = relative3.port;
+          target.path = removeDotSegments(relative3.path || "");
+          target.query = relative3.query;
         } else {
-          if (!relative2.path) {
+          if (!relative3.path) {
             target.path = base.path;
-            if (relative2.query !== void 0) {
-              target.query = relative2.query;
+            if (relative3.query !== void 0) {
+              target.query = relative3.query;
             } else {
               target.query = base.query;
             }
           } else {
-            if (relative2.path[0] === "/") {
-              target.path = removeDotSegments(relative2.path);
+            if (relative3.path[0] === "/") {
+              target.path = removeDotSegments(relative3.path);
             } else {
               const baseHasAuthority = base.userinfo !== void 0 || base.host !== void 0 || base.port !== void 0;
               if (baseHasAuthority && !base.path) {
-                target.path = "/" + relative2.path;
+                target.path = "/" + relative3.path;
               } else if (!base.path) {
-                target.path = relative2.path;
+                target.path = relative3.path;
               } else {
-                target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative2.path;
+                target.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative3.path;
               }
               target.path = base.scheme === void 0 && !baseHasAuthority && target.path[0] !== "/" ? removeDotSegmentsRelative(target.path) : removeDotSegments(target.path);
             }
-            target.query = relative2.query;
+            target.query = relative3.query;
           }
           target.userinfo = base.userinfo;
           target.host = base.host;
@@ -3963,7 +3963,7 @@ var require_fast_uri = __commonJS({
         }
         target.scheme = base.scheme;
       }
-      target.fragment = relative2.fragment;
+      target.fragment = relative3.fragment;
       return target;
     }
     function equal(uriA, uriB, options) {
@@ -7257,7 +7257,7 @@ var require_dist = __commonJS({
 });
 
 // src/index.ts
-import { join as join3 } from "node:path";
+import { join as join4 } from "node:path";
 
 // node_modules/zod/v3/external.js
 var external_exports = {};
@@ -21642,8 +21642,26 @@ var ALLOWED_CODEX_ENV = /* @__PURE__ */ new Set([
   "SSL_CERT_DIR",
   "NODE_EXTRA_CA_CERTS",
   "SSH_AUTH_SOCK",
-  "GIT_SSH_COMMAND"
+  "GIT_SSH_COMMAND",
+  "GOPROXY",
+  "GOPRIVATE",
+  "GONOSUMDB",
+  "GOPATH",
+  "GOCACHE",
+  "GOMODCACHE",
+  "GOROOT",
+  "GOTOOLCHAIN",
+  "CARGO_HOME",
+  "RUSTUP_HOME",
+  "VIRTUAL_ENV",
+  "UV_CACHE_DIR",
+  "PIP_INDEX_URL",
+  "JAVA_HOME",
+  "NVM_DIR",
+  "PYENV_ROOT",
+  "HOMEBREW_PREFIX"
 ]);
+var MAX_STDERR_TAIL_BYTES = 4096;
 function buildCodexEnv(source = process.env) {
   const clean = {};
   for (const [key, value] of Object.entries(source)) {
@@ -21724,8 +21742,18 @@ var CodexAppServerClient = class {
     this.proc = proc;
     const rl = readline.createInterface({ input: proc.stdout });
     rl.on("line", (line) => this.handleLine(line));
-    proc.stderr.on("data", () => {
+    let stderrTail = "";
+    proc.stderr.on("data", (chunk) => {
+      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      stderrTail += text;
+      if (stderrTail.length > MAX_STDERR_TAIL_BYTES) {
+        stderrTail = stderrTail.slice(-MAX_STDERR_TAIL_BYTES);
+      }
     });
+    const formatStderrSuffix = () => {
+      const cleaned = stderrTail.trim();
+      return cleaned ? ` | stderr: ${cleaned.slice(-500)}` : "";
+    };
     const rejectAll = (err) => {
       for (const [id, entry] of this.pending.entries()) {
         clearTimeout(entry.timer);
@@ -21738,18 +21766,20 @@ var CodexAppServerClient = class {
         this.proc = null;
       }
       rl.close();
-      rejectAll(new Error(`codex app-server failed to start: ${err.message}`));
+      rejectAll(new Error(`codex app-server failed to start: ${err.message}${formatStderrSuffix()}`));
     });
     proc.once("exit", (code, signal) => {
       if (this.proc === proc) {
         this.proc = null;
       }
       rl.close();
-      rejectAll(
-        new Error(
-          `codex app-server exited unexpectedly (code=${code ?? "null"}, signal=${signal ?? "null"})`
-        )
-      );
+      const errMsg = `codex app-server exited unexpectedly (code=${code ?? "null"}, signal=${signal ?? "null"})${formatStderrSuffix()}`;
+      rejectAll(new Error(errMsg));
+      if (this.activeTurns > 0) {
+        for (const handler of this.notificationHandlers) {
+          handler("$codebaton/clientExited", { code, signal, message: errMsg });
+        }
+      }
     });
     const initResult = await this.sendRequestRaw("initialize", {
       clientInfo: {
@@ -21958,7 +21988,7 @@ function loadConfig() {
     codexBin: process.env.AGY_CODEX_BIN?.trim() || paths.find((p) => existsSync(p)) || "codex",
     clientName: "codebaton",
     clientTitle: "CodeBaton",
-    clientVersion: "0.1.0",
+    clientVersion: "0.1.1",
     idleTtlMs: 3e4,
     rpcTimeoutMs: 2e4
   };
@@ -21966,17 +21996,35 @@ function loadConfig() {
 
 // src/service.ts
 import { randomBytes, randomUUID } from "node:crypto";
-import { realpathSync as realpathSync3 } from "node:fs";
-import { relative } from "node:path";
+import { existsSync as existsSync4, realpathSync as realpathSync3, statSync } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { dirname as dirname3, isAbsolute as isAbsolute2, join as join3, relative as relative2 } from "node:path";
 import { setTimeout as sleep2 } from "node:timers/promises";
 
 // src/git.ts
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
-import { basename, dirname, join as join2, resolve } from "node:path";
+import { closeSync, existsSync as existsSync2, lstatSync, openSync, readdirSync, readlinkSync, readSync, realpathSync } from "node:fs";
+import { basename, dirname, join as join2, relative, resolve } from "node:path";
 var MAX_BUFFER = 32 * 1024 * 1024;
+var MAX_WALK_FILES = 2e3;
+var MAX_WALK_BYTES = 64 * 1024 * 1024;
+var MAX_SINGLE_UNTRACKED_BYTES = 16 * 1024 * 1024;
+var CHUNK_SIZE = 64 * 1024;
 var PRIVATE_STATE_FILES = /* @__PURE__ */ new Set(["bridge.sqlite", "bridge.sqlite-wal", "bridge.sqlite-shm"]);
+var WALK_SKIP_DIRS = /* @__PURE__ */ new Set([
+  ".git",
+  "node_modules",
+  "target",
+  ".venv",
+  "venv",
+  "dist",
+  "build",
+  "__pycache__",
+  ".cache",
+  ".next",
+  ".turbo"
+]);
 function runGit(cwd, args) {
   return execFileSync("git", args, {
     cwd,
@@ -22056,7 +22104,122 @@ function isPluginPrivatePath(relPath) {
   if (relPath === ".agents/plugins" || relPath.startsWith(".agents/plugins/")) return true;
   return PRIVATE_STATE_FILES.has(basename(relPath));
 }
-function computeRevision(worktree, baseSha) {
+function isGitIgnored(worktree, targetPath) {
+  try {
+    execFileSync("git", ["check-ignore", "-q", targetPath], {
+      cwd: worktree,
+      stdio: ["ignore", "ignore", "ignore"]
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+function feedFileChunked(hash, label, fullPath, size, displayPath) {
+  if (size > MAX_SINGLE_UNTRACKED_BYTES) {
+    return `\u672A\u8FFD\u8E2A\u6587\u4EF6 ${displayPath} \u4F53\u79EF\u8FC7\u5927\uFF08${Math.round(size / (1024 * 1024))}MB > 16MB\uFF09\uFF0C\u8BF7\u5C06\u5176\u52A0\u5165 .gitignore \u6216\u79FB\u9664\u540E\u518D\u590D\u5BA1\u3002`;
+  }
+  hash.update(`${label}:${size}
+`);
+  const fd = openSync(fullPath, "r");
+  const buf = Buffer.allocUnsafe(Math.min(CHUNK_SIZE, Math.max(1, size)));
+  try {
+    let remaining = size;
+    while (remaining > 0) {
+      const n = readSync(fd, buf, 0, Math.min(buf.length, remaining), null);
+      if (n <= 0) break;
+      hash.update(n === buf.length ? buf : buf.subarray(0, n));
+      remaining -= n;
+    }
+  } finally {
+    closeSync(fd);
+  }
+  hash.update("\n");
+  return null;
+}
+function hashDirectoryTree(hash, rootDir) {
+  const state = { files: 0, bytes: 0 };
+  const walk = (dir, relBase) => {
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    for (const ent of entries) {
+      if (WALK_SKIP_DIRS.has(ent.name) || PRIVATE_STATE_FILES.has(ent.name)) continue;
+      const rel = relBase ? `${relBase}/${ent.name}` : ent.name;
+      if (isPluginPrivatePath(rel)) continue;
+      const full = join2(dir, ent.name);
+      const st = lstatSync(full);
+      if (st.isDirectory()) {
+        const err = walk(full, rel);
+        if (err) return err;
+      } else if (st.isSymbolicLink()) {
+        state.files++;
+        if (state.files > MAX_WALK_FILES) return `\u9644\u52A0\u76EE\u5F55 ${rootDir} \u6587\u4EF6\u6570\u8D85\u8FC7 ${MAX_WALK_FILES} \u4E0A\u9650\uFF0C\u8BF7\u7F29\u5C0F extraWritablePaths \u8303\u56F4\u3002`;
+        feedFrame(hash, "extra_link_path", rel);
+        feedFrame(hash, "extra_link_target", readlinkSync(full));
+      } else if (st.isFile()) {
+        state.files++;
+        if (state.files > MAX_WALK_FILES) return `\u9644\u52A0\u76EE\u5F55 ${rootDir} \u6587\u4EF6\u6570\u8D85\u8FC7 ${MAX_WALK_FILES} \u4E0A\u9650\uFF0C\u8BF7\u7F29\u5C0F extraWritablePaths \u8303\u56F4\u3002`;
+        state.bytes += st.size;
+        if (state.bytes > MAX_WALK_BYTES) return `\u9644\u52A0\u76EE\u5F55 ${rootDir} \u603B\u5927\u5C0F\u8D85\u8FC7 64MB \u4E0A\u9650\uFF0C\u8BF7\u7F29\u5C0F extraWritablePaths \u8303\u56F4\u3002`;
+        feedFrame(hash, "extra_file_path", rel);
+        feedFrame(hash, "extra_file_mode", String(st.mode));
+        const err = feedFileChunked(hash, "extra_file_bytes", full, st.size, rel);
+        if (err) return err;
+      }
+    }
+    return null;
+  };
+  return walk(rootDir, "");
+}
+function hashExtraPath(hash, extraPath) {
+  if (!existsSync2(extraPath)) {
+    feedFrame(hash, "extra_missing", extraPath);
+    return null;
+  }
+  const canon = realpathSync(extraPath);
+  feedFrame(hash, "extra_root", canon);
+  const info = inspectWorkspace(canon);
+  if (!info.isGit || isGitIgnored(info.worktree, canon)) {
+    feedFrame(hash, "extra_kind", "tree");
+    return hashDirectoryTree(hash, canon);
+  }
+  const relSub = relative(info.worktree, canon);
+  const pathspec = relSub ? ["--", relSub] : [];
+  feedFrame(hash, "extra_kind", "git");
+  feedFrame(hash, "extra_git_root", info.worktree);
+  feedFrame(hash, "extra_head", info.headSha);
+  const wtDiff = info.headSha ? runGit(info.worktree, ["diff", "--binary", "--no-ext-diff", "HEAD", ...pathspec]) : runGit(info.worktree, ["diff", "--binary", "--no-ext-diff", ...pathspec]);
+  feedFrame(hash, "extra_diff", wtDiff);
+  const stagedDiff = runGit(info.worktree, ["diff", "--cached", "--binary", "--no-ext-diff", ...pathspec]);
+  feedFrame(hash, "extra_diff_staged", stagedDiff);
+  const statusRaw = runGit(info.worktree, ["status", "--porcelain=v1", "-z", "-uall", ...pathspec]).toString("utf8");
+  feedFrame(hash, "extra_status", statusRaw);
+  const untrackedRaw = runGit(info.worktree, ["ls-files", "--others", "--exclude-standard", "-z", ...pathspec]);
+  const untrackedPaths = untrackedRaw.toString("utf8").split("\0").filter((p) => p.length > 0 && !isPluginPrivatePath(p)).sort();
+  if (untrackedPaths.length > MAX_WALK_FILES) {
+    return `\u9644\u52A0\u76EE\u5F55 ${canon} \u672A\u8FFD\u8E2A\u6587\u4EF6\u6570\u8D85\u8FC7 ${MAX_WALK_FILES} \u4E0A\u9650\uFF0C\u8BF7\u8865\u5145 .gitignore \u6216\u7F29\u5C0F\u8303\u56F4\u3002`;
+  }
+  let extraUntrackedBytes = 0;
+  for (const rel of untrackedPaths) {
+    const full = join2(info.worktree, rel);
+    const st = lstatSync(full);
+    feedFrame(hash, "extra_untracked_path", rel);
+    feedFrame(hash, "extra_untracked_mode", String(st.mode));
+    if (st.isSymbolicLink()) {
+      feedFrame(hash, "extra_untracked_link", readlinkSync(full));
+    } else if (st.isFile()) {
+      extraUntrackedBytes += st.size;
+      if (extraUntrackedBytes > MAX_WALK_BYTES) {
+        return `\u9644\u52A0\u76EE\u5F55 ${canon} \u672A\u8FFD\u8E2A\u6587\u4EF6\u603B\u5927\u5C0F\u8D85\u8FC7 64MB \u4E0A\u9650\uFF0C\u8BF7\u8865\u5145 .gitignore \u6216\u7F29\u5C0F\u8303\u56F4\u3002`;
+      }
+      const err = feedFileChunked(hash, "extra_untracked_bytes", full, st.size, rel);
+      if (err) return err;
+    } else {
+      return `\u9644\u52A0\u76EE\u5F55\u672A\u8FFD\u8E2A\u8DEF\u5F84 ${rel} \u4E0D\u662F\u5E38\u89C4\u6587\u4EF6\u6216\u8F6F\u94FE\u63A5\uFF0C\u65E0\u6CD5\u53EF\u9760\u8BA1\u7B97\u7248\u672C\u6458\u8981\u3002`;
+    }
+  }
+  return null;
+}
+function computeRevision(worktree, baseSha, extraPaths = []) {
   try {
     const info = inspectWorkspace(worktree);
     if (!info.isGit) {
@@ -22078,6 +22241,10 @@ function computeRevision(worktree, baseSha) {
     feedFrame(hash, "status", statusEntries.join("\0"));
     const untrackedRaw = runGit(info.worktree, ["ls-files", "--others", "--exclude-standard", "-z"]);
     const untrackedPaths = untrackedRaw.toString("utf8").split("\0").filter((p) => p.length > 0 && !isPluginPrivatePath(p)).sort();
+    if (untrackedPaths.length > MAX_WALK_FILES) {
+      return { ok: false, reason: `\u672A\u8FFD\u8E2A\u6587\u4EF6\u6570\u8D85\u8FC7 ${MAX_WALK_FILES} \u4E0A\u9650\uFF0C\u8BF7\u8865\u5145 .gitignore \u540E\u518D\u8BA1\u7B97\u7248\u672C\u6458\u8981\u3002` };
+    }
+    let untrackedBytes = 0;
     for (const rel of untrackedPaths) {
       const full = join2(info.worktree, rel);
       const st = lstatSync(full);
@@ -22086,10 +22253,27 @@ function computeRevision(worktree, baseSha) {
       if (st.isSymbolicLink()) {
         feedFrame(hash, "untracked_link", readlinkSync(full));
       } else if (st.isFile()) {
-        feedFrame(hash, "untracked_bytes", readFileSync(full));
+        untrackedBytes += st.size;
+        if (untrackedBytes > MAX_WALK_BYTES) {
+          return { ok: false, reason: "\u672A\u8FFD\u8E2A\u6587\u4EF6\u603B\u5927\u5C0F\u8D85\u8FC7 64MB \u4E0A\u9650\uFF0C\u8BF7\u5C06\u5927\u6587\u4EF6\u52A0\u5165 .gitignore \u540E\u518D\u8BA1\u7B97\u7248\u672C\u6458\u8981\u3002" };
+        }
+        const err = feedFileChunked(hash, "untracked_bytes", full, st.size, rel);
+        if (err) return { ok: false, reason: err };
       } else {
         return { ok: false, reason: `\u672A\u8FFD\u8E2A\u8DEF\u5F84 ${rel} \u4E0D\u662F\u5E38\u89C4\u6587\u4EF6\u6216\u8F6F\u94FE\u63A5\uFF0C\u65E0\u6CD5\u53EF\u9760\u8BA1\u7B97\u7248\u672C\u6458\u8981\u3002` };
       }
+    }
+    const normalizedExtras = [
+      ...new Set(
+        extraPaths.map((p) => {
+          if (!existsSync2(p)) return p;
+          return realpathSync(p);
+        })
+      )
+    ].filter((p) => p !== info.worktree).sort();
+    for (const extra of normalizedExtras) {
+      const err = hashExtraPath(hash, extra);
+      if (err) return { ok: false, reason: err };
     }
     return {
       ok: true,
@@ -22112,7 +22296,7 @@ import { realpathSync as realpathSync2 } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 
 // src/store.ts
-import { chmodSync, existsSync as existsSync2, mkdirSync } from "node:fs";
+import { chmodSync, existsSync as existsSync3, mkdirSync } from "node:fs";
 import { dirname as dirname2 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 var TASKS_SCHEMA = `
@@ -22135,6 +22319,7 @@ CREATE TABLE tasks (
   review_kind TEXT NOT NULL DEFAULT 'pending' CHECK (review_kind IN ('pending','self','independent','human')),
   brief TEXT,
   evidence TEXT,
+  sandbox_config TEXT,
   PRIMARY KEY (repo, task)
 )`;
 var WORKTREE_INDEX = `
@@ -22157,7 +22342,7 @@ CREATE TABLE IF NOT EXISTS runs (
   PRIMARY KEY (repo, task, seq),
   FOREIGN KEY (repo, task) REFERENCES tasks(repo, task)
 )`;
-var TASK_COLS = "repo, task, title, gemini_id, thread_id, project_id, worktree, branch, base_sha, state, writer, seq, fixes, last_turn, revision, review_kind, brief, evidence";
+var TASK_COLS = "repo, task, title, gemini_id, thread_id, project_id, worktree, branch, base_sha, state, writer, seq, fixes, last_turn, revision, review_kind, brief, evidence, sandbox_config";
 var RUN_COLS = "repo, task, seq, request_id, actor, action, turn_id, status, summary";
 var PATCH_KEYS = [
   "title",
@@ -22173,7 +22358,8 @@ var PATCH_KEYS = [
   "revision",
   "review_kind",
   "brief",
-  "evidence"
+  "evidence",
+  "sandbox_config"
 ];
 function normalizeTaskRow(raw) {
   return {
@@ -22194,7 +22380,8 @@ function normalizeTaskRow(raw) {
     revision: typeof raw.revision === "string" ? raw.revision : null,
     review_kind: typeof raw.review_kind === "string" ? raw.review_kind : "pending",
     brief: typeof raw.brief === "string" ? raw.brief : null,
-    evidence: typeof raw.evidence === "string" ? raw.evidence : null
+    evidence: typeof raw.evidence === "string" ? raw.evidence : null,
+    sandbox_config: typeof raw.sandbox_config === "string" ? raw.sandbox_config : null
   };
 }
 function normalizeRunRow(raw) {
@@ -22243,7 +22430,7 @@ function needsMigration(db, cols) {
   return false;
 }
 function readTasksReadOnly(dbPath, task, canonicalRoots) {
-  if (!existsSync2(dbPath)) return [];
+  if (!existsSync3(dbPath)) return [];
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     const cols = tableColumns(db, "tasks");
@@ -22266,10 +22453,23 @@ function readTasksReadOnly(dbPath, task, canonicalRoots) {
       "revision",
       "review_kind",
       "brief",
-      "evidence"
+      "evidence",
+      "sandbox_config"
     ].filter((c) => cols.has(c)).join(", ");
     const rows = db.prepare(`SELECT ${selectList} FROM tasks WHERE task = ?`).all(task);
     return rows.filter((row) => canonicalRoots.has(String(row.worktree))).map(normalizeTaskRow);
+  } finally {
+    db.close();
+  }
+}
+function readLatestRunReadOnly(dbPath, repo, task) {
+  if (!existsSync3(dbPath)) return null;
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const cols = tableColumns(db, "runs");
+    if (!cols.size || !cols.has("actor")) return null;
+    const row = db.prepare(`SELECT ${RUN_COLS} FROM runs WHERE repo = ? AND task = ? ORDER BY seq DESC LIMIT 1`).get(repo, task);
+    return row ? normalizeRunRow(row) : null;
   } finally {
     db.close();
   }
@@ -22282,7 +22482,7 @@ var TaskStore = class _TaskStore {
   static open(dbPath) {
     const parent = dirname2(dbPath);
     mkdirSync(parent, { recursive: true, mode: 448 });
-    const existed = existsSync2(dbPath);
+    const existed = existsSync3(dbPath);
     const db = new DatabaseSync(dbPath);
     if (!existed) {
       try {
@@ -22332,7 +22532,7 @@ var TaskStore = class _TaskStore {
         db.exec(GEMINI_INDEX);
         db.exec(RUNS_SCHEMA);
         const insTask = db.prepare(
-          `INSERT INTO tasks (${TASK_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO tasks (${TASK_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         );
         for (const r of existingTasks) {
           const n = normalizeTaskRow({
@@ -22347,7 +22547,8 @@ var TaskStore = class _TaskStore {
             revision: has("revision") ? r.revision : null,
             review_kind: has("review_kind") ? r.review_kind : "pending",
             brief: has("brief") ? r.brief : null,
-            evidence: has("evidence") ? r.evidence : null
+            evidence: has("evidence") ? r.evidence : null,
+            sandbox_config: has("sandbox_config") ? r.sandbox_config : null
           });
           insTask.run(
             n.repo,
@@ -22367,7 +22568,8 @@ var TaskStore = class _TaskStore {
             n.revision,
             n.review_kind,
             n.brief,
-            n.evidence
+            n.evidence,
+            n.sandbox_config
           );
         }
         const insRun = db.prepare(
@@ -22403,12 +22605,16 @@ var TaskStore = class _TaskStore {
       return;
     }
     const runsCols = tableColumns(db, "runs");
-    if (runsCols.size === 0 || !runsCols.has("actor")) {
+    const needSandboxCol = !cols.has("sandbox_config");
+    if (needSandboxCol || runsCols.size === 0 || !runsCols.has("actor")) {
       db.exec("BEGIN IMMEDIATE;");
       try {
+        if (needSandboxCol) {
+          db.exec("ALTER TABLE tasks ADD COLUMN sandbox_config TEXT;");
+        }
         if (runsCols.size === 0) {
           db.exec(RUNS_SCHEMA);
-        } else {
+        } else if (!runsCols.has("actor")) {
           db.exec("ALTER TABLE runs ADD COLUMN actor TEXT NOT NULL DEFAULT 'codex';");
         }
         db.exec(WORKTREE_INDEX);
@@ -22486,7 +22692,7 @@ var TaskStore = class _TaskStore {
         throw Error(`\u5DE5\u4F5C\u76EE\u5F55\u5DF2\u88AB\u672A\u5173\u95ED\u4EFB\u52A1 ${active.task} \u5360\u7528\uFF0C\u8BF7\u4F7F\u7528\u72EC\u7ACB worktree \u6216\u5148\u5173\u95ED\u539F\u4EFB\u52A1\u3002`);
       }
       this.db.prepare(
-        `INSERT INTO tasks (${TASK_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)`
+        `INSERT INTO tasks (${TASK_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)`
       ).run(
         input.repo,
         input.task,
@@ -22503,7 +22709,8 @@ var TaskStore = class _TaskStore {
         input.revision ?? null,
         input.review_kind ?? "pending",
         input.brief ?? null,
-        input.evidence ?? null
+        input.evidence ?? null,
+        input.sandbox_config ?? null
       );
       return this.getTask(input.repo, input.task);
     });
@@ -22648,6 +22855,61 @@ var binding = external_exports.object({
   last_turn: external_exports.string().uuid().nullable()
 });
 var ACTIVE_TURN_STATUSES = /* @__PURE__ */ new Set(["inProgress", "running", "pending", "queued"]);
+function expandLookupRoots(workspacePaths) {
+  const roots = /* @__PURE__ */ new Set();
+  for (const p of workspacePaths) {
+    const canon = realpathSync2(p);
+    roots.add(canon);
+    const ws = inspectWorkspace(canon);
+    if (ws.isGit) roots.add(ws.worktree);
+  }
+  return roots;
+}
+function parseSandboxConfig(raw) {
+  if (!raw) return { extraWritablePaths: [], networkAccess: false };
+  try {
+    const parsed = JSON.parse(raw);
+    const extraWritablePaths = Array.isArray(parsed.extraWritablePaths) ? parsed.extraWritablePaths.filter((p) => typeof p === "string" && p.startsWith("/")) : [];
+    const workspaceRoot = typeof parsed.workspaceRoot === "string" && parsed.workspaceRoot.startsWith("/") ? parsed.workspaceRoot : void 0;
+    return {
+      ...workspaceRoot ? { workspaceRoot } : {},
+      extraWritablePaths,
+      networkAccess: parsed.networkAccess === true
+    };
+  } catch {
+    return { extraWritablePaths: [], networkAccess: false };
+  }
+}
+function describeSandboxCapabilities(worktree, cfg, mode = "workspace-write") {
+  if (mode === "read-only") {
+    return {
+      mode,
+      writableRoots: [],
+      extraWritablePaths: cfg.extraWritablePaths,
+      networkAccess: false,
+      networkScope: "none",
+      loopbackBindAllowed: false
+    };
+  }
+  const primaryRoot = cfg.workspaceRoot ?? worktree;
+  const writableRoots = [primaryRoot, ...cfg.extraWritablePaths.filter((p) => p !== primaryRoot)];
+  return {
+    mode,
+    writableRoots,
+    extraWritablePaths: cfg.extraWritablePaths,
+    networkAccess: cfg.networkAccess,
+    networkScope: cfg.networkAccess ? "full" : "none",
+    loopbackBindAllowed: cfg.networkAccess
+  };
+}
+function truncatePreservingTail(text, maxChars = 6e3, headChars = 2e3) {
+  if (text.length <= maxChars) return text;
+  const tailBudget = Math.max(500, maxChars - headChars - 40);
+  const omitted = text.length - headChars - tailBudget;
+  return `${text.slice(0, headChars)}
+\u2026[\u4E2D\u95F4\u7701\u7565 ${omitted} \u5B57\u7B26\uFF0C\u5DF2\u4FDD\u7559\u7ED3\u5C3E\u5B8C\u6574\u7ED3\u8BBA]\u2026
+${text.slice(-tailBudget)}`;
+}
 function sameCanonicalPath(target, roots) {
   if (!target) return false;
   try {
@@ -22656,14 +22918,28 @@ function sameCanonicalPath(target, roots) {
     return false;
   }
 }
+function tailSnippet(text, maxChars = 300) {
+  if (!text) return null;
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  if (trimmed.length <= maxChars) return trimmed;
+  return `\u2026${trimmed.slice(-maxChars)}`;
+}
 function summarizeTurn(turn) {
   const items = turn.items ?? [];
-  const agentSummary = items.filter((i) => i.type === "agentMessage").map((i) => i.text ?? i.content?.map((c) => c.text ?? "").join("") ?? "").filter(Boolean).join("\n").trim().slice(0, 2e3);
-  const commands = items.filter((i) => i.type === "commandExecution").slice(0, 20).map((i) => ({
-    command: (i.command ?? "").slice(0, 300),
-    status: i.status ?? "unknown",
-    exitCode: i.exitCode ?? null
-  }));
+  const userPrompt = items.filter((i) => i.type === "userMessage").map((i) => i.text ?? i.content?.map((c) => c.text ?? "").join("") ?? "").filter(Boolean).join("\n").trim().slice(0, 300);
+  const agentSummaryRaw = items.filter((i) => i.type === "agentMessage").map((i) => i.text ?? i.content?.map((c) => c.text ?? "").join("") ?? "").filter(Boolean).join("\n").trim();
+  const agentSummary = truncatePreservingTail(agentSummaryRaw, 6e3, 2e3);
+  const commands = items.filter((i) => i.type === "commandExecution").slice(0, 20).map((i) => {
+    const outputTail = tailSnippet(i.aggregatedOutput, 300);
+    return {
+      command: (i.command ?? "").slice(0, 300),
+      status: i.status ?? "unknown",
+      exitCode: i.exitCode ?? null,
+      ...typeof i.durationMs === "number" ? { durationMs: i.durationMs } : {},
+      ...outputTail ? { outputTail } : {}
+    };
+  });
   const changedFileSet = /* @__PURE__ */ new Set();
   for (const item of items) {
     if (item.type === "fileChange" && Array.isArray(item.changes)) {
@@ -22673,15 +22949,60 @@ function summarizeTurn(turn) {
     }
   }
   return {
+    ...userPrompt ? { userPrompt } : {},
     agentSummary,
     commands,
     changedFiles: [...changedFileSet].slice(0, 100),
     error: turn.error?.message ?? null
   };
 }
+async function readCodexThreadProgress(client, params) {
+  const { thread } = await client.threadRead({ threadId: params.threadId, includeTurns: false });
+  const threadCanon = thread.cwd ? (() => {
+    try {
+      return realpathSync2(thread.cwd);
+    } catch {
+      return null;
+    }
+  })() : null;
+  const cwdOk = threadCanon !== null && (threadCanon === params.worktree || params.expectedCwd !== void 0 && threadCanon === params.expectedCwd);
+  if (thread.id !== params.threadId || params.projectId && thread.projectId !== params.projectId || !cwdOk) {
+    throw Error("Codex \u7EBF\u7A0B\u3001\u9879\u76EE\u6216\u76EE\u5F55\u4E0D\u5339\u914D\uFF0C\u5DF2\u505C\u6B62\u67E5\u8BE2\u3002");
+  }
+  const waitMs = Math.min(Math.max(0, params.waitSeconds ?? 0), 60) * 1e3;
+  const pollMs = Math.max(50, params.pollIntervalMs ?? 500);
+  const deadline = Date.now() + waitMs;
+  const summaryTurns = params.includeSummary ? Math.min(Math.max(1, Math.trunc(params.summaryTurns ?? 1)), 10) : 1;
+  let turns = [];
+  let latest;
+  for (; ; ) {
+    const page = await client.threadTurnsList({
+      threadId: params.threadId,
+      sortDirection: "desc",
+      limit: summaryTurns,
+      ...params.includeSummary ? { itemsView: "full" } : {}
+    });
+    turns = page.data ?? page.turns ?? [];
+    latest = turns[0];
+    if (!latest?.id || !latest.status) throw Error("\u65E0\u6CD5\u786E\u8BA4\u6700\u65B0\u8F6E\u6B21\u3002");
+    if (!ACTIVE_TURN_STATUSES.has(latest.status) || Date.now() >= deadline) break;
+    await sleep(Math.min(pollMs, Math.max(10, deadline - Date.now())));
+  }
+  const recentTurns = params.includeSummary && summaryTurns > 1 ? [...turns].reverse().map((t) => ({
+    turnId: t.id,
+    status: t.status ?? "unknown",
+    ...summarizeTurn(t)
+  })) : void 0;
+  return {
+    thread,
+    latest,
+    lastTurnSummary: params.includeSummary ? summarizeTurn(latest) : void 0,
+    recentTurns
+  };
+}
 async function status(reader, dbPath, task, input, options = {}) {
   const { conversationId, workspacePaths } = context.parse(input);
-  const roots = new Set(workspacePaths.map((p) => realpathSync2(p)));
+  const roots = expandLookupRoots(workspacePaths);
   const unbound = { task, conversationId, state: "unbound" };
   const matches = readTasksReadOnly(dbPath, task, roots);
   if (!matches.length) {
@@ -22694,6 +23015,7 @@ async function status(reader, dbPath, task, input, options = {}) {
       name: t.name ?? null,
       cwd: t.cwd ?? null,
       projectId: t.projectId ?? null,
+      reasoningEffort: t.reasoningEffort ?? null,
       updatedAt: t.updatedAt ?? null,
       threadUrl: `codex://threads/${t.id}`
     }));
@@ -22704,7 +23026,9 @@ async function status(reader, dbPath, task, input, options = {}) {
   if (row.gemini_id && row.gemini_id !== conversationId) {
     throw Error("\u6B64\u4EFB\u52A1\u5DF2\u7ED1\u5B9A\u5176\u4ED6 Gemini \u4F1A\u8BDD\u3002");
   }
-  const rev = row.revision ? computeRevision(row.worktree, row.base_sha) : null;
+  const sandboxCfg = parseSandboxConfig(row.sandbox_config);
+  const sandbox = describeSandboxCapabilities(row.worktree, sandboxCfg);
+  const rev = row.revision ? computeRevision(row.worktree, row.base_sha, sandboxCfg.extraWritablePaths) : null;
   const revisionMeta = row.revision ? {
     revision: row.revision,
     currentRevision: rev?.ok ? rev.revision : null,
@@ -22722,8 +23046,10 @@ async function status(reader, dbPath, task, input, options = {}) {
       geminiBound: row.gemini_id !== null,
       threadId: null,
       lastTurn: row.last_turn,
+      sandbox,
       ...revisionMeta,
-      ...options.includeSummary ? { brief: row.brief, evidence: row.evidence } : {}
+      ...options.includeSummary ? { evidence: row.evidence } : {},
+      ...options.includeBrief ? { brief: row.brief } : {}
     };
   }
   const b = binding.parse({
@@ -22735,25 +23061,23 @@ async function status(reader, dbPath, task, input, options = {}) {
     last_turn: row.last_turn
   });
   const client = typeof reader === "function" ? reader() : reader;
-  const { thread } = await client.threadRead({ threadId: b.thread_id, includeTurns: false });
-  if (thread.id !== b.thread_id || b.project_id && thread.projectId !== b.project_id || !thread.cwd || realpathSync2(thread.cwd) !== b.worktree) {
-    throw Error("Codex \u7EBF\u7A0B\u3001\u9879\u76EE\u6216\u76EE\u5F55\u4E0D\u5339\u914D\uFF0C\u5DF2\u505C\u6B62\u67E5\u8BE2\u3002");
-  }
-  const waitMs = Math.min(Math.max(0, options.waitSeconds ?? 0), 60) * 1e3;
-  const pollMs = Math.max(50, options.pollIntervalMs ?? 500);
-  const deadline = Date.now() + waitMs;
-  let latest;
-  for (; ; ) {
-    const page = await client.threadTurnsList({
-      threadId: b.thread_id,
-      sortDirection: "desc",
-      limit: 1,
-      ...options.includeSummary ? { itemsView: "full" } : {}
-    });
-    latest = (page.data ?? page.turns)?.[0];
-    if (!latest?.id || !latest.status) throw Error("\u65E0\u6CD5\u786E\u8BA4\u6700\u65B0\u8F6E\u6B21\u3002");
-    if (!ACTIVE_TURN_STATUSES.has(latest.status) || Date.now() >= deadline) break;
-    await sleep(Math.min(pollMs, Math.max(10, deadline - Date.now())));
+  const progress = await readCodexThreadProgress(client, {
+    threadId: b.thread_id,
+    projectId: b.project_id,
+    worktree: b.worktree,
+    expectedCwd: sandboxCfg.workspaceRoot,
+    waitSeconds: options.waitSeconds,
+    pollIntervalMs: options.pollIntervalMs,
+    includeSummary: options.includeSummary,
+    summaryTurns: options.summaryTurns
+  });
+  const threadEffort = progress.thread.reasoningEffort ?? null;
+  const changedSinceCheckpoint = b.last_turn !== null ? progress.latest.id !== b.last_turn : true;
+  let nextAction;
+  if (row.state === "running" && progress.latest.status && ACTIVE_TURN_STATUSES.has(progress.latest.status)) {
+    nextAction = `Codex \u8F6E\u6B21\u4ECD\u5728\u6267\u884C\u4E2D\uFF1B\u8BF7\u8C03\u7528 task_status(task="${task}", waitSeconds=60, includeSummary=true) \u7EE7\u7EED\u7B49\u5F85\u5E76\u81EA\u52A8\u6536\u655B\u72B6\u6001\uFF0C\u6216\u8C03\u7528 task_pause(task="${task}", expectedSeq=${row.seq}) \u4E3B\u52A8\u4E2D\u65AD\u3002`;
+  } else if (changedSinceCheckpoint && row.state !== "running") {
+    nextAction = `\u68C0\u6D4B\u5230\u672A\u767B\u8BB0\u7684\u65B0\u8F6E\u6B21 ${progress.latest.id}\uFF1B\u4E0B\u6B21\u8C03\u7528 task_run \u5982\u9700\u57FA\u4E8E\u8BE5\u8F6E\u6B21\u7EED\u6D3E\uFF0C\u8BF7\u643A\u5E26 expectedSeq=${row.seq} \u4E0E ackTurnId="${progress.latest.id}"\u3002`;
   }
   return {
     task,
@@ -22764,19 +23088,40 @@ async function status(reader, dbPath, task, input, options = {}) {
     fixes: row.fixes,
     reviewKind: row.review_kind,
     geminiBound: b.gemini_id !== null,
-    threadId: thread.id,
-    threadUrl: `codex://threads/${thread.id}`,
-    lastTurn: latest.id,
-    turnStatus: latest.status,
-    changedSinceCheckpoint: b.last_turn !== null ? latest.id !== b.last_turn : true,
+    threadId: progress.thread.id,
+    threadUrl: `codex://threads/${progress.thread.id}`,
+    threadEffort,
+    effectiveEffort: threadEffort,
+    lastTurn: progress.latest.id,
+    turnStatus: progress.latest.status,
+    changedSinceCheckpoint,
+    sandbox,
     ...revisionMeta,
-    ...options.includeSummary ? { lastTurnSummary: summarizeTurn(latest), brief: row.brief, evidence: row.evidence } : {}
+    ...nextAction ? { nextAction } : {},
+    ...options.includeSummary ? {
+      lastTurnSummary: progress.lastTurnSummary,
+      ...progress.recentTurns ? { recentTurns: progress.recentTurns } : {},
+      evidence: row.evidence
+    } : {},
+    ...options.includeBrief ? { brief: row.brief } : {}
   };
 }
 
 // src/service.ts
 var ACTIVE_TURN_STATUSES2 = /* @__PURE__ */ new Set(["inProgress", "running", "pending", "queued"]);
 var CODE_WRITE_ACTIONS = /* @__PURE__ */ new Set(["implement", "resume", "fix", "checkpoint"]);
+var MAX_DISPATCH_WAIT_SECONDS = 120;
+var DEFAULT_IDLE_TIMEOUT_SECONDS = 240;
+var DEFAULT_COMMAND_IDLE_TIMEOUT_SECONDS = 480;
+var DEFAULT_MAX_TURN_DURATION_SECONDS = 1800;
+var DEFAULT_INTERRUPT_TIMEOUT_MS = 5e3;
+var PENDING_REJECT_PREFIX = "active_writer_conflict_reject:";
+var NON_PROGRESS_NOTIFICATION_METHODS = /* @__PURE__ */ new Set([
+  "thread/readState/changed",
+  "thread/status/changed",
+  "thread/name/updated",
+  "thread/section/changed"
+]);
 function samePath(a, b) {
   if (!a) return false;
   try {
@@ -22786,7 +23131,7 @@ function samePath(a, b) {
   }
 }
 function isWithinOrEqual(child, parent) {
-  const rel = relative(parent, child);
+  const rel = relative2(parent, child);
   return rel === "" || !rel.startsWith("..") && !rel.startsWith("/");
 }
 function resolveAuthorizedWorktree(ctx, explicitWorktree) {
@@ -22860,13 +23205,14 @@ function serializeBrief(input, prev) {
     ...input.prompt ? { prompt: input.prompt } : {}
   });
 }
-function verifyThreadMatches(thread, expectedId, expectedProjectId, worktree) {
+function verifyThreadMatches(thread, expectedId, expectedProjectId, worktree, expectedCwd) {
   if (thread.id !== expectedId) throw Error("Codex \u7EBF\u7A0B ID \u4E0D\u5339\u914D\uFF0C\u5DF2\u505C\u6B62\u64CD\u4F5C\u3002");
   if (thread.ephemeral) throw Error("Codex \u7EBF\u7A0B\u4E3A\u4E34\u65F6\u7EBF\u7A0B\uFF08ephemeral\uFF09\uFF0C\u62D2\u7EDD\u7ED1\u5B9A\u6216\u7EED\u63A5\u3002");
   if (expectedProjectId && thread.projectId !== expectedProjectId) {
     throw Error("Codex \u7EBF\u7A0B\u6240\u5C5E\u9879\u76EE\u4E0D\u5339\u914D\uFF0C\u5DF2\u505C\u6B62\u64CD\u4F5C\u3002");
   }
-  if (!thread.cwd || !samePath(thread.cwd, worktree)) {
+  const cwdMatches = Boolean(thread.cwd) && (samePath(thread.cwd, worktree) || expectedCwd !== void 0 && samePath(thread.cwd, expectedCwd));
+  if (!cwdMatches) {
     throw Error("Codex \u7EBF\u7A0B\u5DE5\u4F5C\u76EE\u5F55\u4E0E\u5F53\u524D\u4EFB\u52A1\u4E0D\u5339\u914D\uFF0C\u5DF2\u505C\u6B62\u64CD\u4F5C\u3002");
   }
 }
@@ -22879,6 +23225,134 @@ function isDesktopProject(project) {
 function isActiveWriterError(err) {
   const msg = err instanceof Error ? err.message : String(err);
   return msg.includes("already has an active writer");
+}
+function isTurnAlreadyStoppedError(err) {
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return msg.includes("thread not found") || msg.includes("not loaded") || msg.includes("no active turn") || msg.includes("already completed") || msg.includes("already interrupted") || msg.includes("turn not found");
+}
+function tryRealpath(p) {
+  try {
+    return realpathSync3(p);
+  } catch {
+    return null;
+  }
+}
+function buildSensitiveBlockedRoots(dbPath) {
+  const blocked = [
+    { path: "/", label: "\u7CFB\u7EDF\u6839\u76EE\u5F55" },
+    { path: "/etc", label: "\u7CFB\u7EDF\u914D\u7F6E\u76EE\u5F55" },
+    { path: "/private/etc", label: "\u7CFB\u7EDF\u914D\u7F6E\u76EE\u5F55" },
+    { path: "/usr", label: "\u7CFB\u7EDF\u76EE\u5F55" },
+    { path: "/System", label: "\u7CFB\u7EDF\u76EE\u5F55" },
+    { path: "/Library", label: "\u7CFB\u7EDF\u5E93\u76EE\u5F55" },
+    { path: "/var/db", label: "\u7CFB\u7EDF\u6570\u636E\u76EE\u5F55" },
+    { path: "/var/root", label: "\u7CFB\u7EDF\u76EE\u5F55" },
+    { path: "/private/var/db", label: "\u7CFB\u7EDF\u6570\u636E\u76EE\u5F55" },
+    { path: "/private/var/root", label: "\u7CFB\u7EDF\u76EE\u5F55" }
+  ];
+  const home = tryRealpath(homedir2());
+  if (home) {
+    blocked.push({ path: home, label: "\u7528\u6237\u4E3B\u76EE\u5F55" });
+    for (const sub of [".ssh", ".codex", ".gemini", ".aws", ".gnupg", ".kube", ".config/gh"]) {
+      const full = join3(home, sub);
+      blocked.push({ path: tryRealpath(full) ?? full, label: `\u654F\u611F\u51ED\u636E/\u914D\u7F6E\u76EE\u5F55 ~/${sub}` });
+    }
+  }
+  if (dbPath) {
+    const dataDir = dirname3(dbPath);
+    blocked.push({ path: tryRealpath(dataDir) ?? dataDir, label: "CodeBaton \u72B6\u6001\u5E93\u76EE\u5F55" });
+  }
+  return blocked;
+}
+function normalizeExtraWritablePaths(paths, primaryRoot, dbPath) {
+  if (!paths?.length) return [];
+  const blockedRoots = buildSensitiveBlockedRoots(dbPath);
+  const normalized = /* @__PURE__ */ new Set();
+  for (const raw of paths) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (!isAbsolute2(trimmed)) {
+      throw Error(`extraWritablePaths \u5FC5\u987B\u4F7F\u7528\u7EDD\u5BF9\u8DEF\u5F84\uFF1A${trimmed}`);
+    }
+    if (!existsSync4(trimmed)) {
+      throw Error(`extraWritablePaths \u8DEF\u5F84\u4E0D\u5B58\u5728\uFF1A${trimmed}`);
+    }
+    const canon = realpathSync3(trimmed);
+    if (!statSync(canon).isDirectory()) {
+      throw Error(`extraWritablePaths \u5FC5\u987B\u662F\u5DF2\u5B58\u5728\u7684\u76EE\u5F55\uFF1A${canon}`);
+    }
+    for (const b of blockedRoots) {
+      if (canon === b.path) {
+        throw Error(`\u7981\u6B62\u5C06${b.label}\u4F5C\u4E3A extraWritablePaths\uFF1A${canon}`);
+      }
+      if (b.path !== "/" && b.path !== tryRealpath(homedir2()) && (isWithinOrEqual(canon, b.path) || isWithinOrEqual(b.path, canon))) {
+        throw Error(`\u7981\u6B62\u5C06\u5305\u542B\u6216\u4F4D\u4E8E${b.label}\u7684\u8DEF\u5F84\u4F5C\u4E3A extraWritablePaths\uFF1A${canon}`);
+      }
+    }
+    if (canon !== primaryRoot) normalized.add(canon);
+  }
+  return [...normalized].sort();
+}
+function resolveTaskSandboxConfig(input, existingRaw, worktree, authorizedRoot, dbPath) {
+  const prev = parseSandboxConfig(existingRaw);
+  const workspaceRoot = authorizedRoot !== worktree ? authorizedRoot : prev.workspaceRoot;
+  const primaryRoot = workspaceRoot ?? worktree;
+  const extraWritablePaths = input.extraWritablePaths !== void 0 ? normalizeExtraWritablePaths(input.extraWritablePaths, primaryRoot, dbPath) : prev.extraWritablePaths;
+  const networkAccess = input.networkAccess !== void 0 ? Boolean(input.networkAccess) : prev.networkAccess;
+  const config2 = {
+    ...workspaceRoot ? { workspaceRoot } : {},
+    extraWritablePaths,
+    networkAccess
+  };
+  const hasExplicitOrPrev = Boolean(workspaceRoot) || input.extraWritablePaths !== void 0 || input.networkAccess !== void 0 || Boolean(existingRaw);
+  return {
+    config: config2,
+    serialized: hasExplicitOrPrev ? JSON.stringify(config2) : null
+  };
+}
+function buildTurnSandboxPolicy(action, worktree, cfg) {
+  if (action === "analyze") {
+    return { type: "readOnly", networkAccess: false };
+  }
+  const primaryRoot = cfg.workspaceRoot ?? worktree;
+  return {
+    type: "workspaceWrite",
+    writableRoots: [primaryRoot, ...cfg.extraWritablePaths.filter((p) => p !== primaryRoot)],
+    networkAccess: cfg.networkAccess
+  };
+}
+function extractPendingRejectFromRuns(runs) {
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const r = runs[i];
+    if (r.action === "fix" && (r.status === "blocked" || r.status === "failed") && r.summary?.startsWith(PENDING_REJECT_PREFIX)) {
+      try {
+        const parsed = JSON.parse(r.summary.slice(PENDING_REJECT_PREFIX.length));
+        if (Array.isArray(parsed.issues) && parsed.issues.length) {
+          const issues = parsed.issues.filter(
+            (item) => Boolean(item) && typeof item === "object" && typeof item.expected === "string" && typeof item.actual === "string"
+          );
+          if (issues.length) {
+            return {
+              issues,
+              evidence: typeof parsed.evidence === "string" && parsed.evidence ? parsed.evidence : void 0
+            };
+          }
+        }
+      } catch {
+      }
+    }
+    if (r.status === "completed" && (CODE_WRITE_ACTIONS.has(r.action) || r.action === "review" && r.summary?.startsWith("pass:"))) {
+      break;
+    }
+  }
+  return null;
+}
+function formatRunSummaryForStatus(summary) {
+  if (!summary) return null;
+  if (summary.startsWith(PENDING_REJECT_PREFIX)) {
+    return "\u4E0A\u6B21\u9000\u56DE\u8FD4\u5DE5\u672A\u80FD\u6D3E\u53D1\uFF08\u5DF2\u4FDD\u7559\u5F85\u4FEE\u590D issues\uFF0C\u672A\u6D88\u8017\u8FD4\u5DE5\u6B21\u6570\uFF09\u3002";
+  }
+  return summary;
 }
 function attachFailClosedServerRequestHandler(client, onBlocked) {
   return client.onServerRequest((id, method, params) => {
@@ -22911,14 +23385,296 @@ function listWriteActorsSinceLastPass(runs) {
   }
   return actors;
 }
+function normalizeEffortOverride(effort) {
+  if (!effort) return void 0;
+  const trimmed = effort.trim();
+  if (!trimmed || trimmed.toLowerCase() === "inherit") return void 0;
+  return trimmed;
+}
+function parseEnvSeconds(name, fallback, min, max) {
+  const raw = process.env[name]?.trim();
+  if (!raw) return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(Math.max(Math.trunc(n), min), max);
+}
+function describeProgressNotification(method, notifParams, threadId, currentCommand) {
+  if (NON_PROGRESS_NOTIFICATION_METHODS.has(method)) return null;
+  const isThreadScopedPrefix = method.startsWith("item/") || method.startsWith("turn/") || method.startsWith("thread/") || method.startsWith("codex/");
+  if (!isThreadScopedPrefix) return null;
+  const p = notifParams && typeof notifParams === "object" ? notifParams : {};
+  const notifThread = typeof p.threadId === "string" ? p.threadId : null;
+  if (notifThread && notifThread !== threadId) return null;
+  if (method === "item/started" || method === "item/completed") {
+    const item = p.item && typeof p.item === "object" ? p.item : null;
+    const itemType = typeof item?.type === "string" ? item.type : "item";
+    const verb = method === "item/started" ? "started" : "completed";
+    if (itemType === "commandExecution") {
+      const cmd = typeof item?.command === "string" ? item.command.replace(/\s+/g, " ").trim().slice(0, 120) : "";
+      return {
+        label: cmd ? `command ${verb}: ${cmd}` : `command ${verb}`,
+        command: method === "item/started" ? cmd || currentCommand : null
+      };
+    }
+    if (itemType === "fileChange") {
+      const changes = Array.isArray(item?.changes) ? item.changes : [];
+      const firstPath = changes[0] && typeof changes[0] === "object" && typeof changes[0].path === "string" ? changes[0].path : "";
+      return { label: firstPath ? `fileChange ${verb}: ${firstPath}` : `fileChange ${verb}` };
+    }
+    return { label: `${itemType} ${verb}` };
+  }
+  if (method === "item/commandExecution/outputDelta" || method === "item/commandExecution/terminalInteraction") {
+    return { label: currentCommand ? `command output: ${currentCommand}` : "command output" };
+  }
+  if (method === "item/agentMessage/delta") return { label: "agentMessage delta" };
+  if (method === "item/plan/delta" || method === "turn/plan/updated") return { label: "plan updated" };
+  if (method === "item/fileChange/outputDelta" || method === "item/fileChange/patchUpdated" || method === "turn/diff/updated") {
+    return { label: "fileChange updated" };
+  }
+  if (method === "item/mcpToolCall/progress") return { label: "mcpToolCall progress" };
+  if (method.startsWith("item/reasoning/")) return { label: "reasoning" };
+  if (method === "thread/tokenUsage/updated") return { label: "tokenUsage updated" };
+  if (method === "thread/compacted") return { label: "thread compacted" };
+  if (method === "turn/started") return { label: "turn started" };
+  return { label: method };
+}
 var CodeBatonService = class {
   dbPath;
   createClient;
   pollIntervalMs;
+  defaultIdleTimeoutMs;
+  defaultCommandIdleTimeoutMs;
+  defaultMaxTurnDurationMs;
+  interruptTimeoutMs;
+  activeTurns = /* @__PURE__ */ new Map();
   constructor(options) {
     this.dbPath = options.dbPath;
     this.createClient = options.createClient;
     this.pollIntervalMs = options.pollIntervalMs ?? 200;
+    this.defaultIdleTimeoutMs = options.idleTimeoutMs ?? parseEnvSeconds("CODEBATON_IDLE_TIMEOUT_SECONDS", DEFAULT_IDLE_TIMEOUT_SECONDS, 30, 1800) * 1e3;
+    this.defaultCommandIdleTimeoutMs = options.commandIdleTimeoutMs;
+    this.defaultMaxTurnDurationMs = options.maxTurnDurationMs ?? parseEnvSeconds("CODEBATON_MAX_TURN_SECONDS", DEFAULT_MAX_TURN_DURATION_SECONDS, 60, 7200) * 1e3;
+    this.interruptTimeoutMs = options.interruptTimeoutMs ?? DEFAULT_INTERRUPT_TIMEOUT_MS;
+  }
+  taskKey(repo, task) {
+    return `${repo}\0${task}`;
+  }
+  async shutdown() {
+    const sessions = [...this.activeTurns.values()];
+    this.activeTurns.clear();
+    await Promise.all(sessions.map((s) => s.interrupt().catch(() => {
+    })));
+  }
+  attachLatestRunDiagnostics(res, row) {
+    if (row.state === "closed") return res;
+    const latestRun = readLatestRunReadOnly(this.dbPath, row.repo, row.task);
+    if (!latestRun) return res;
+    if (latestRun.status === "pending" || latestRun.status === "unverified") {
+      return {
+        ...res,
+        pendingRun: latestRun,
+        lastRunStatus: latestRun.status,
+        lastRunAction: latestRun.action,
+        lastRunSummary: formatRunSummaryForStatus(latestRun.summary),
+        nextAction: (typeof res.nextAction === "string" ? res.nextAction : null) ?? `\u68C0\u6D4B\u5230\u672A\u6536\u655B\u7684 ${latestRun.action} \u8BB0\u5F55\uFF08seq=${latestRun.seq}, status=${latestRun.status}\uFF09\uFF1B\u8BF7\u8C03\u7528 task_pause(task="${row.task}", expectedSeq=${row.seq}) \u6E05\u7406\u540E\u518D\u7EE7\u7EED\u3002`
+      };
+    }
+    if (latestRun.status === "interrupted" || latestRun.status === "blocked" || latestRun.status === "failed") {
+      return {
+        ...res,
+        lastRunStatus: latestRun.status,
+        lastRunAction: latestRun.action,
+        lastRunSummary: formatRunSummaryForStatus(latestRun.summary)
+      };
+    }
+    return res;
+  }
+  async taskStatus(input, rawContext) {
+    const ctx = context.parse(rawContext);
+    const roots = expandLookupRoots(ctx.workspacePaths);
+    const matches = readTasksReadOnly(this.dbPath, input.task, roots);
+    if (matches.length !== 1 || matches[0].state !== "running" || !matches[0].thread_id) {
+      const holder2 = { client: null };
+      try {
+        const res = await status(
+          () => {
+            if (!holder2.client) holder2.client = this.createClient();
+            return holder2.client;
+          },
+          this.dbPath,
+          input.task,
+          ctx,
+          input
+        );
+        if (matches.length === 1) {
+          return this.attachLatestRunDiagnostics(res, matches[0]);
+        }
+        return res;
+      } finally {
+        if (holder2.client) await holder2.client.close();
+      }
+    }
+    const row = matches[0];
+    if (row.gemini_id && row.gemini_id !== ctx.conversationId) {
+      throw Error("\u6B64\u4EFB\u52A1\u5DF2\u7ED1\u5B9A\u5176\u4ED6 Gemini \u4F1A\u8BDD\u3002");
+    }
+    const key = this.taskKey(row.repo, row.task);
+    const session = this.activeTurns.get(key);
+    const waitMs = Math.min(Math.max(0, input.waitSeconds ?? 0), 60) * 1e3;
+    if (session) {
+      if (!session.isSettled() && waitMs > 0) {
+        const ac = new AbortController();
+        await Promise.race([
+          session.done.then(() => {
+            ac.abort();
+          }).catch(() => {
+            ac.abort();
+          }),
+          sleep2(waitMs, void 0, { signal: ac.signal }).catch(() => {
+          })
+        ]);
+      }
+      if (!session.isSettled()) {
+        const readHolder = { client: null };
+        try {
+          const live = await status(
+            () => {
+              if (!readHolder.client) readHolder.client = this.createClient();
+              return readHolder.client;
+            },
+            this.dbPath,
+            input.task,
+            ctx,
+            { ...input, waitSeconds: 0 }
+          );
+          return {
+            ...live,
+            threadEffort: session.threadEffort,
+            effectiveEffort: session.effectiveEffort,
+            ...session.getActivitySnapshot()
+          };
+        } finally {
+          if (readHolder.client) await readHolder.client.close();
+        }
+      }
+      const holder2 = { client: null };
+      try {
+        const fresh = await status(
+          () => {
+            if (!holder2.client) holder2.client = this.createClient();
+            return holder2.client;
+          },
+          this.dbPath,
+          input.task,
+          ctx,
+          { ...input, waitSeconds: 0 }
+        );
+        if (fresh.state !== "running") {
+          const updatedRow = readTasksReadOnly(this.dbPath, input.task, roots)[0] ?? row;
+          return { ...this.attachLatestRunDiagnostics(fresh, updatedRow), reconciled: true };
+        }
+      } finally {
+        if (holder2.client) await holder2.client.close();
+      }
+    }
+    const holder = { client: null };
+    try {
+      const res = await status(
+        () => {
+          if (!holder.client) holder.client = this.createClient();
+          return holder.client;
+        },
+        this.dbPath,
+        input.task,
+        ctx,
+        input
+      );
+      const turnStatus = typeof res.turnStatus === "string" ? res.turnStatus : null;
+      const lastTurn = typeof res.lastTurn === "string" ? res.lastTurn : null;
+      if (turnStatus && !ACTIVE_TURN_STATUSES2.has(turnStatus)) {
+        const store = TaskStore.open(this.dbPath);
+        try {
+          const cur = store.getTask(row.repo, row.task);
+          if (cur && cur.state === "running" && cur.seq === row.seq) {
+            const latestRun = store.listRuns(cur.repo, cur.task).at(-1);
+            const sandboxCfg = parseSandboxConfig(cur.sandbox_config);
+            const rev = computeRevision(cur.worktree, cur.base_sha, sandboxCfg.extraWritablePaths);
+            const revHash = rev.ok ? rev.revision : null;
+            const runTurnMatches = Boolean(latestRun?.turn_id && lastTurn && latestRun.turn_id === lastTurn);
+            if (!runTurnMatches) {
+              const neverStarted = !latestRun?.turn_id && (!lastTurn || lastTurn === cur.last_turn);
+              const rollbackFixes = neverStarted && latestRun?.action === "fix" && cur.fixes > 0 ? cur.fixes - 1 : cur.fixes;
+              const diagSummary = neverStarted ? "\u4E0A\u6B21\u6D3E\u53D1\u5728 turn/start \u5B8C\u6210\u524D\u5F02\u5E38\u4E2D\u65AD\uFF08\u672A\u5728 Codex \u542F\u52A8\u65B0\u8F6E\u6B21\uFF09\uFF0C\u5DF2\u5B89\u5168\u6536\u655B\u4E3A paused \u5E76\u6062\u590D\u72B6\u6001\u3002" : `\u68C0\u6D4B\u5230\u4E0A\u6B21\u8FD0\u884C\u8BB0\u5F55\uFF08turn_id=${latestRun?.turn_id ?? "null"}\uFF09\u4E0E Codex \u6700\u65B0\u8F6E\u6B21\uFF08${lastTurn ?? "null"}\uFF09\u4E0D\u4E00\u81F4\uFF0C\u5DF2\u4FDD\u5B88\u6536\u655B\u4E3A unverified/paused \u4F9B\u4EBA\u5DE5\u6838\u67E5\u3002`;
+              store.finishRun({
+                repo: cur.repo,
+                task: cur.task,
+                seq: cur.seq,
+                status: "unverified",
+                turnId: latestRun?.turn_id ?? null,
+                summary: diagSummary,
+                taskPatch: {
+                  state: "paused",
+                  writer: null,
+                  fixes: rollbackFixes,
+                  revision: revHash
+                }
+              });
+              return {
+                ...res,
+                state: "paused",
+                writer: null,
+                fixes: rollbackFixes,
+                revision: revHash,
+                currentRevision: revHash,
+                revisionChanged: false,
+                reconciled: true,
+                lastRunStatus: "unverified",
+                lastRunAction: latestRun?.action ?? null,
+                lastRunSummary: diagSummary,
+                nextAction: neverStarted ? `\u4E0A\u6B21\u6D3E\u53D1\u672A\u771F\u6B63\u542F\u52A8\u5DF2\u6536\u655B\u4E3A paused\uFF08seq=${cur.seq}\uFF09\uFF1B\u8BF7\u7528 expectedSeq=${cur.seq} \u8C03\u7528 task_pause \u6E05\u7406 unverified \u8BB0\u5F55\u540E\u91CD\u65B0\u6D3E\u53D1\u3002` : `\u68C0\u6D4B\u5230\u8F6E\u6B21\u4E0D\u5339\u914D\uFF08Codex \u6700\u65B0\u4E3A ${lastTurn ?? "\u65E0"}\uFF09\uFF1B\u8BF7\u6838\u5BF9\u8F6E\u6B21\u5185\u5BB9\u540E\u7528 expectedSeq=${cur.seq} \u8C03\u7528 task_pause \u6E05\u7406\u518D\u7EED\u6D3E\u3002`
+              };
+            }
+            const isAnalyze = latestRun?.action === "analyze";
+            const runStatus = turnStatus === "completed" ? "completed" : turnStatus === "interrupted" ? "interrupted" : "failed";
+            const nextState = turnStatus === "completed" ? isAnalyze ? "ready" : "review" : "paused";
+            const summaryText = res.lastTurnSummary?.agentSummary || `\u81EA\u52A8\u6536\u655B\u5DF2\u7ED3\u675F\u8F6E\u6B21\uFF08${turnStatus}\uFF09`;
+            store.finishRun({
+              repo: cur.repo,
+              task: cur.task,
+              seq: cur.seq,
+              status: runStatus,
+              turnId: lastTurn,
+              summary: summaryText.slice(0, 2e3),
+              taskPatch: {
+                state: nextState,
+                writer: null,
+                ...lastTurn ? { last_turn: lastTurn } : {},
+                revision: revHash,
+                ...nextState === "review" ? { review_kind: "pending" } : {}
+              }
+            });
+            const nextAction = nextState === "review" ? `\u8F6E\u6B21\u5DF2\u5B8C\u6210\u5E76\u81EA\u52A8\u6536\u655B\u4E3A review\uFF08seq=${cur.seq}\uFF09\uFF1B\u53EF\u5BA1\u67E5\u771F\u5B9E git diff \u540E\u63D0\u4EA4 task_review\u3002` : nextState === "ready" ? `\u53EA\u8BFB\u5206\u6790\u5DF2\u5B8C\u6210\u5E76\u81EA\u52A8\u6536\u655B\u4E3A ready\uFF08seq=${cur.seq}\uFF09\uFF1B\u53EF\u7EE7\u7EED\u6D3E\u53D1 task_run\u3002` : `\u8F6E\u6B21\u5DF2\u505C\u6B62\uFF08${turnStatus}\uFF09\u5E76\u81EA\u52A8\u6536\u655B\u4E3A paused\uFF08seq=${cur.seq}\uFF09\uFF1B\u53EF\u76F4\u63A5\u7528 expectedSeq=${cur.seq} \u8C03\u7528 task_run(action="resume") \u7EED\u6D3E\u3002`;
+            return {
+              ...res,
+              state: nextState,
+              writer: null,
+              revision: revHash,
+              currentRevision: revHash,
+              revisionChanged: false,
+              changedSinceCheckpoint: false,
+              reconciled: true,
+              ...runStatus !== "completed" ? { lastRunStatus: runStatus, lastRunAction: latestRun?.action ?? null, lastRunSummary: summaryText.slice(0, 2e3) } : {},
+              nextAction
+            };
+          }
+        } finally {
+          store.close();
+        }
+      }
+      return res;
+    } finally {
+      if (holder.client) await holder.client.close();
+    }
   }
   async resolveProjectId(client, store, repo, worktree, explicitProjectId, existingProjectId) {
     const candidateId = existingProjectId ?? explicitProjectId ?? store.findProjectIdForRepo(repo);
@@ -22952,19 +23708,71 @@ var CodeBatonService = class {
     return { ok: true, projectId: null };
   }
   async executeCodexTurn(params) {
-    const { store, client, task, seq, requestId, action, promptText, explicitProjectId, effort, waitSeconds } = params;
-    const sandbox = action === "analyze" ? "read-only" : "workspace-write";
+    const {
+      store,
+      client,
+      task,
+      seq,
+      action,
+      promptText,
+      explicitProjectId,
+      effort,
+      waitSeconds,
+      idleTimeoutSeconds,
+      maxTurnDurationSeconds,
+      sandboxConfig,
+      previousState,
+      previousFixes,
+      previousReviewKind,
+      pendingIssues,
+      pendingEvidence
+    } = params;
+    const sandboxMode = action === "analyze" ? "read-only" : "workspace-write";
+    const sandboxPolicy = buildTurnSandboxPolicy(action, task.worktree, sandboxConfig);
+    const sandbox = describeSandboxCapabilities(task.worktree, sandboxConfig, sandboxMode);
+    const codexCwd = sandboxConfig.workspaceRoot ?? task.worktree;
+    const overrideEffort = normalizeEffortOverride(effort);
+    const idleTimeoutMs = idleTimeoutSeconds !== void 0 ? Math.min(Math.max(idleTimeoutSeconds, 30), 1800) * 1e3 : this.defaultIdleTimeoutMs;
+    const maxTurnDurationMs = maxTurnDurationSeconds !== void 0 ? Math.min(Math.max(maxTurnDurationSeconds, 60), 7200) * 1e3 : this.defaultMaxTurnDurationMs;
+    const commandIdleTimeoutMs = Math.min(
+      maxTurnDurationMs,
+      this.defaultCommandIdleTimeoutMs ?? Math.max(idleTimeoutMs * 2, DEFAULT_COMMAND_IDLE_TIMEOUT_SECONDS * 1e3)
+    );
     let threadId = task.thread_id;
     let projectId = task.project_id;
+    let threadEffort = null;
+    const rollbackBeforeTurnStart = (err) => {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const storedSummary = action === "fix" && pendingIssues?.length ? `${PENDING_REJECT_PREFIX}${JSON.stringify({ issues: pendingIssues, evidence: pendingEvidence ?? null, error: errMsg })}` : errMsg;
+      store.finishRun({
+        repo: task.repo,
+        task: task.task,
+        seq,
+        status: "failed",
+        summary: storedSummary,
+        taskPatch: {
+          state: previousState,
+          writer: null,
+          fixes: previousFixes,
+          review_kind: previousReviewKind
+        }
+      });
+    };
     if (!threadId) {
-      const resolved = await this.resolveProjectId(
-        client,
-        store,
-        task.repo,
-        task.worktree,
-        explicitProjectId,
-        projectId
-      );
+      let resolved;
+      try {
+        resolved = await this.resolveProjectId(
+          client,
+          store,
+          task.repo,
+          task.worktree,
+          explicitProjectId,
+          projectId
+        );
+      } catch (err) {
+        rollbackBeforeTurnStart(err);
+        throw err;
+      }
       if (!resolved.ok) {
         const done = store.finishRun({
           repo: task.repo,
@@ -22972,28 +23780,38 @@ var CodeBatonService = class {
           seq,
           status: "blocked",
           summary: resolved.reason,
-          taskPatch: { state: "paused", writer: null }
+          taskPatch: { state: previousState, writer: null, fixes: previousFixes, review_kind: previousReviewKind }
         });
         return {
-          status: "project_ambiguous",
-          task: task.task,
-          seq: done.task.seq,
-          state: done.task.state,
-          reason: resolved.reason,
-          candidates: resolved.candidates
+          handedOff: false,
+          result: {
+            status: "project_ambiguous",
+            task: task.task,
+            seq: done.task.seq,
+            state: done.task.state,
+            sandbox,
+            reason: resolved.reason,
+            candidates: resolved.candidates
+          }
         };
       }
       projectId = resolved.projectId;
-      const started = await client.threadStart({
-        cwd: task.worktree,
-        ...projectId ? { projectId } : {},
-        threadSource: "user",
-        ephemeral: false,
-        sandbox,
-        approvalPolicy: "never"
-      });
-      verifyThreadMatches(started.thread, started.thread.id, projectId, task.worktree);
-      threadId = started.thread.id;
+      try {
+        const started = await client.threadStart({
+          cwd: codexCwd,
+          ...projectId ? { projectId } : {},
+          threadSource: "user",
+          ephemeral: false,
+          sandbox: sandboxMode,
+          approvalPolicy: "never"
+        });
+        verifyThreadMatches(started.thread, started.thread.id, projectId, task.worktree, codexCwd);
+        threadId = started.thread.id;
+        threadEffort = started.reasoningEffort ?? started.thread.reasoningEffort ?? null;
+      } catch (err) {
+        rollbackBeforeTurnStart(err);
+        throw err;
+      }
       store.recordRunProgress(task.repo, task.task, seq, "pending", null, {
         thread_id: threadId,
         project_id: projectId
@@ -23004,164 +23822,498 @@ var CodeBatonService = class {
       try {
         const resumed = await client.threadResume({
           threadId,
-          cwd: task.worktree,
-          sandbox,
+          cwd: codexCwd,
+          sandbox: sandboxMode,
           approvalPolicy: "never"
         });
-        verifyThreadMatches(resumed.thread, threadId, projectId, task.worktree);
+        verifyThreadMatches(resumed.thread, threadId, projectId, task.worktree, codexCwd);
+        threadEffort = resumed.reasoningEffort ?? resumed.thread.reasoningEffort ?? null;
       } catch (err) {
         if (isActiveWriterError(err)) {
-          const reason = "\u539F Codex \u7EBF\u7A0B\u4ECD\u88AB\u5360\u7528\uFF08already has an active writer\uFF09\uFF0C\u672A\u521B\u5EFA\u65B0\u7EBF\u7A0B\u3001\u672A\u6D3E\u53D1\u8F6E\u6B21\u3002\u8BF7\u5148\u79BB\u5F00\u6216\u5173\u95ED\u684C\u9762\u7AEF\u4F1A\u8BDD\u540E\u91CD\u8BD5\u3002";
+          const reason = "\u539F Codex \u7EBF\u7A0B\u4ECD\u88AB\u684C\u9762\u7AEF\u5360\u7528\uFF08already has an active writer\uFF09\uFF0C\u672A\u521B\u5EFA\u65B0\u7EBF\u7A0B\u3001\u672A\u6D3E\u53D1\u8F6E\u6B21\u3002Codex \u684C\u9762\u7AEF\u4F1A\u7F13\u5B58\u70B9\u5F00\u8FC7\u7684\u4F1A\u8BDD\u5199\u9501\uFF0C\u4EC5\u5207\u6362\u4F1A\u8BDD\u901A\u5E38\u4E0D\u4F1A\u91CA\u653E\uFF1A\u82E5\u9700\u539F\u5730\u5199\u56DE\uFF0C\u8BF7\u5F7B\u5E95\u9000\u51FA\uFF08\u2318Q\uFF09Codex \u684C\u9762\u7AEF\u540E\u91CD\u8BD5\uFF08\u91CD\u5F00\u540E\u4E0D\u70B9\u5F00\u672C\u4F1A\u8BDD\u5373\u53EF\uFF09\uFF1B\u6216\u76F4\u63A5\u5728\u684C\u9762\u7AEF\u7C98\u8D34\u4FEE\u6539\u9879\u5B8C\u6210\u4FEE\u590D\uFF0C\u518D\u7531 agy \u53EA\u8BFB\u590D\u5BA1\u3002";
+          const storedSummary = action === "fix" && pendingIssues?.length ? `${PENDING_REJECT_PREFIX}${JSON.stringify({ issues: pendingIssues, evidence: pendingEvidence ?? null })}` : reason;
           const done = store.finishRun({
             repo: task.repo,
             task: task.task,
             seq,
             status: "blocked",
-            summary: reason,
-            taskPatch: { state: "paused", writer: null }
+            summary: storedSummary,
+            taskPatch: {
+              state: previousState,
+              writer: null,
+              fixes: previousFixes,
+              review_kind: previousReviewKind
+            }
           });
+          const nextAction = action === "fix" ? `\u672A\u6D88\u8017\u8FD4\u5DE5\u6B21\u6570\uFF08fixes \u4FDD\u6301 ${done.task.fixes}\uFF0C\u72B6\u6001\u4FDD\u6301 ${done.task.state}\uFF0C\u5DF2\u4FDD\u7559\u5F85\u4FEE\u590D issues\uFF09\u3002\u5F7B\u5E95\u9000\u51FA\uFF08\u2318Q\uFF09Codex \u684C\u9762\u7AEF\u540E\uFF0C\u7528 expectedSeq=${done.task.seq} \u91CD\u8BD5 task_review(verdict="reject") \u5373\u53EF\u4E00\u952E\u91CD\u653E\uFF1B\u6216\u76F4\u63A5\u5728\u684C\u9762\u7AEF\u4FEE\u6539\u540E\u7531 agy \u53EA\u8BFB\u590D\u5BA1\u3002` : `\u72B6\u6001\u5DF2\u6062\u590D\u4E3A ${done.task.state}\uFF08seq=${done.task.seq}\uFF09\u3002\u5F7B\u5E95\u9000\u51FA\uFF08\u2318Q\uFF09Codex \u684C\u9762\u7AEF\u540E\uFF0C\u7528 expectedSeq=${done.task.seq} \u91CD\u8BD5 task_run\uFF1B\u6216\u5728\u684C\u9762\u7AEF\u76F4\u63A5\u6267\u884C\u540E\u7531 agy \u53EA\u8BFB\u590D\u5BA1\u3002`;
           return {
-            status: "active_writer_conflict",
-            task: task.task,
-            threadId,
-            seq: done.task.seq,
-            state: done.task.state,
-            reason
+            handedOff: false,
+            result: {
+              status: "active_writer_conflict",
+              task: task.task,
+              threadId,
+              seq: done.task.seq,
+              state: done.task.state,
+              fixes: done.task.fixes,
+              sandbox,
+              reason,
+              nextAction,
+              ...action === "fix" && pendingIssues?.length ? { pendingIssues } : {}
+            }
           };
         }
+        rollbackBeforeTurnStart(err);
         throw err;
       }
     }
-    let completedTurn = null;
+    const effectiveEffort = overrideEffort ?? threadEffort;
     let blockedReason = null;
+    let watchdogReason = null;
     let targetTurnId = null;
+    const startedAtMs = Date.now();
+    let lastActivityAtMs = startedAtMs;
+    let activityCount = 0;
+    let latestActivity = "turn starting";
+    let currentCommand = null;
     const earlyCompleted = /* @__PURE__ */ new Map();
+    let signalResolved = false;
+    const signal = { resolve: () => {
+    } };
+    const turnSignal = new Promise((resolve2) => {
+      signal.resolve = (ev) => {
+        if (signalResolved) return;
+        signalResolved = true;
+        resolve2(ev);
+      };
+    });
     const offNotif = client.onNotification((method, notifParams) => {
-      if (method !== "turn/completed" || !notifParams || typeof notifParams !== "object") return;
-      const p = notifParams;
-      if (p.threadId !== threadId || !p.turn?.id) return;
-      if (targetTurnId && p.turn.id === targetTurnId) {
-        completedTurn = p.turn;
-      } else {
-        earlyCompleted.set(p.turn.id, p.turn);
+      if (method === "$codebaton/clientExited") {
+        const msg = notifParams && typeof notifParams === "object" && "message" in notifParams ? String(notifParams.message ?? "codex app-server exited unexpectedly") : "codex app-server exited unexpectedly";
+        signal.resolve({ exitError: msg });
+        return;
+      }
+      if (method === "turn/completed" && notifParams && typeof notifParams === "object") {
+        const p = notifParams;
+        if (p.threadId !== threadId || !p.turn?.id) return;
+        lastActivityAtMs = Date.now();
+        activityCount++;
+        latestActivity = `turn completed (${p.turn.status ?? "unknown"})`;
+        if (targetTurnId && p.turn.id === targetTurnId) {
+          signal.resolve({ turn: p.turn });
+        } else {
+          earlyCompleted.set(p.turn.id, p.turn);
+        }
+        return;
+      }
+      const progress = describeProgressNotification(method, notifParams, threadId, currentCommand);
+      if (progress) {
+        lastActivityAtMs = Date.now();
+        activityCount++;
+        latestActivity = progress.label;
+        if (progress.command !== void 0) currentCommand = progress.command;
       }
     });
     const offReq = attachFailClosedServerRequestHandler(client, (reason) => {
       if (!blockedReason) blockedReason = reason;
     });
     client.markTurnActive(1);
+    let startedTurn;
     try {
-      const startedTurn = await client.turnStart({
+      startedTurn = await client.turnStart({
         threadId,
-        cwd: task.worktree,
+        cwd: codexCwd,
         input: [{ type: "text", text: promptText }],
-        effort: effort ?? null,
-        approvalPolicy: "never"
+        ...overrideEffort ? { effort: overrideEffort } : {},
+        approvalPolicy: "never",
+        sandboxPolicy
       });
-      targetTurnId = startedTurn.turn.id;
-      store.recordRunProgress(task.repo, task.task, seq, "running", targetTurnId);
-      if (earlyCompleted.has(targetTurnId)) {
-        completedTurn = earlyCompleted.get(targetTurnId);
-      }
-      if (waitSeconds <= 0 && !completedTurn) {
-        return {
-          status: "running",
-          task: task.task,
-          threadId,
-          threadUrl: `codex://threads/${threadId}`,
-          projectId,
-          turnId: targetTurnId,
-          seq,
-          state: "running"
-        };
-      }
-      const deadline = Date.now() + Math.min(waitSeconds, 600) * 1e3;
-      while (!completedTurn && Date.now() < deadline) {
-        await sleep2(Math.min(this.pollIntervalMs, Math.max(10, deadline - Date.now())));
-      }
-      if (!completedTurn) {
-        return {
-          status: "running_timeout",
-          task: task.task,
-          threadId,
-          threadUrl: `codex://threads/${threadId}`,
-          projectId,
-          turnId: targetTurnId,
-          seq,
-          state: "running",
-          reason: "\u7B49\u5F85\u5B8C\u6210\u8D85\u65F6\uFF0C\u539F\u8F6E\u6B21\u53EF\u80FD\u4ECD\u5728\u6267\u884C\u3002\u8BF7\u5148\u7528 task_status \u6838\u67E5\u6216\u7528 task_pause \u4E2D\u65AD\uFF0C\u7981\u6B62\u76F2\u76EE\u91CD\u6D3E\u3002"
-        };
-      }
-      await client.threadUnsubscribe({ threadId }).catch(() => {
-      });
-      const finalTurn = completedTurn;
-      let summary = extractTurnText(finalTurn, "agentMessage");
-      if (!summary) {
-        const page = await client.threadTurnsList({
-          threadId,
-          sortDirection: "desc",
-          limit: 1,
-          itemsView: "full"
-        }).catch(() => null);
-        const latest = (page?.data ?? page?.turns)?.[0];
-        if (latest?.id === finalTurn.id) {
-          summary = extractTurnText(latest, "agentMessage");
-        }
-      }
-      const rev = computeRevision(task.worktree, task.base_sha);
-      const revHash = rev.ok ? rev.revision : null;
-      let runStatus;
-      let nextState;
-      if (blockedReason) {
-        runStatus = "blocked";
-        nextState = "paused";
-      } else if (finalTurn.status === "completed") {
-        runStatus = "completed";
-        nextState = action === "analyze" ? "ready" : "review";
-      } else if (finalTurn.status === "interrupted") {
-        runStatus = "interrupted";
-        nextState = "paused";
-      } else {
-        runStatus = "failed";
-        nextState = "paused";
-      }
-      const done = store.finishRun({
-        repo: task.repo,
-        task: task.task,
-        seq,
-        status: runStatus,
-        turnId: finalTurn.id,
-        summary: blockedReason ?? (summary || finalTurn.error?.message || finalTurn.status || null),
-        taskPatch: {
-          state: nextState,
-          writer: null,
-          last_turn: finalTurn.id,
-          revision: revHash,
-          ...nextState === "review" ? { review_kind: "pending" } : {}
-        }
-      });
-      return {
-        status: runStatus,
-        appliedToTask: done.appliedToTask,
-        task: task.task,
-        worktree: task.worktree,
-        threadId,
-        threadUrl: `codex://threads/${threadId}`,
-        projectId,
-        turnId: finalTurn.id,
-        turnStatus: finalTurn.status ?? "unknown",
-        seq: done.task.seq,
-        state: done.task.state,
-        revision: revHash,
-        revisionError: rev.ok ? void 0 : rev.reason,
-        blockedReason: blockedReason ?? void 0,
-        summary: summary.slice(0, 2e3)
-      };
-    } finally {
+    } catch (err) {
       client.markTurnActive(-1);
       offNotif();
       offReq();
+      store.finishRun({
+        repo: task.repo,
+        task: task.task,
+        seq,
+        status: "unverified",
+        summary: err instanceof Error ? err.message : String(err),
+        taskPatch: { state: "paused", writer: null }
+      });
+      throw err;
     }
+    targetTurnId = startedTurn.turn.id;
+    lastActivityAtMs = Date.now();
+    latestActivity = "turn started";
+    store.recordRunProgress(task.repo, task.task, seq, "running", targetTurnId);
+    if (earlyCompleted.has(targetTurnId)) {
+      signal.resolve({ turn: earlyCompleted.get(targetTurnId) });
+    }
+    const key = this.taskKey(task.repo, task.task);
+    let settled = false;
+    let cleanedUp = false;
+    let watchdogTimer = null;
+    const activeThreadId = threadId;
+    const activeTurnId = targetTurnId;
+    const getEffectiveIdleTimeoutMs = () => currentCommand !== null ? commandIdleTimeoutMs : idleTimeoutMs;
+    const getActivitySnapshot = () => {
+      const now = Date.now();
+      return {
+        startedAt: new Date(startedAtMs).toISOString(),
+        lastActivityAt: new Date(lastActivityAtMs).toISOString(),
+        elapsedSeconds: Math.round((now - startedAtMs) / 100) / 10,
+        idleSeconds: Math.round((now - lastActivityAtMs) / 100) / 10,
+        idleTimeoutSeconds: Math.round(idleTimeoutMs / 1e3),
+        effectiveIdleTimeoutSeconds: Math.round(getEffectiveIdleTimeoutMs() / 1e3),
+        maxTurnDurationSeconds: Math.round(maxTurnDurationMs / 1e3),
+        activityCount,
+        currentCommand,
+        latestActivity
+      };
+    };
+    const cleanupClient = async () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      if (watchdogTimer) {
+        clearInterval(watchdogTimer);
+        watchdogTimer = null;
+      }
+      client.markTurnActive(-1);
+      offNotif();
+      offReq();
+      await client.threadUnsubscribe({ threadId: activeThreadId }).catch(() => {
+      });
+      if (this.activeTurns.get(key) === session) {
+        this.activeTurns.delete(key);
+      }
+      await client.close().catch(() => {
+      });
+    };
+    const donePromise = turnSignal.then(async (ev) => {
+      try {
+        if (ev.forcedStop) {
+          const rev2 = computeRevision(task.worktree, task.base_sha, sandboxConfig.extraWritablePaths);
+          const revHash2 = rev2.ok ? rev2.revision : null;
+          const runStatus2 = watchdogReason ? "interrupted" : "unverified";
+          const bgStore2 = TaskStore.open(this.dbPath);
+          let done2;
+          try {
+            done2 = bgStore2.finishRun({
+              repo: task.repo,
+              task: task.task,
+              seq,
+              status: runStatus2,
+              turnId: activeTurnId,
+              summary: ev.forcedStop.reason,
+              taskPatch: { state: "paused", writer: null, last_turn: activeTurnId, revision: revHash2 }
+            });
+          } finally {
+            bgStore2.close();
+          }
+          return {
+            status: runStatus2,
+            appliedToTask: done2.appliedToTask,
+            task: task.task,
+            worktree: task.worktree,
+            threadId: activeThreadId,
+            threadUrl: `codex://threads/${activeThreadId}`,
+            projectId,
+            threadEffort,
+            effectiveEffort,
+            turnId: activeTurnId,
+            turnStatus: "interrupted",
+            seq: done2.task.seq,
+            state: done2.task.state,
+            fixes: done2.task.fixes,
+            revision: revHash2,
+            sandbox,
+            watchdogReason: watchdogReason ?? void 0,
+            reason: ev.forcedStop.reason,
+            nextAction: `\u540E\u53F0\u8F6E\u6B21\u5DF2\u5F3A\u5236\u6536\u655B\u4E3A paused\uFF08seq=${done2.task.seq}\uFF09\uFF1B\u8BF7\u8C03\u7528 task_status(task="${task.task}", includeSummary=true) \u6838\u67E5\u539F\u56E0\u540E\u518D\u51B3\u5B9A\u7EED\u6D3E\u3002`
+          };
+        }
+        if (ev.exitError && !ev.turn) {
+          const rev2 = computeRevision(task.worktree, task.base_sha, sandboxConfig.extraWritablePaths);
+          const revHash2 = rev2.ok ? rev2.revision : null;
+          const bgStore2 = TaskStore.open(this.dbPath);
+          let done2;
+          try {
+            done2 = bgStore2.finishRun({
+              repo: task.repo,
+              task: task.task,
+              seq,
+              status: "unverified",
+              turnId: activeTurnId,
+              summary: ev.exitError,
+              taskPatch: { state: "paused", writer: null, last_turn: activeTurnId, revision: revHash2 }
+            });
+          } finally {
+            bgStore2.close();
+          }
+          return {
+            status: "unverified",
+            appliedToTask: done2.appliedToTask,
+            task: task.task,
+            worktree: task.worktree,
+            threadId: activeThreadId,
+            threadUrl: `codex://threads/${activeThreadId}`,
+            projectId,
+            threadEffort,
+            effectiveEffort,
+            turnId: activeTurnId,
+            turnStatus: "unknown",
+            seq: done2.task.seq,
+            state: done2.task.state,
+            fixes: done2.task.fixes,
+            revision: revHash2,
+            sandbox,
+            reason: ev.exitError,
+            nextAction: `Codex \u8FDB\u7A0B\u5F02\u5E38\u9000\u51FA\uFF1B\u8BF7\u8C03\u7528 task_status(task="${task.task}", includeSummary=true) \u6838\u67E5\u7ED3\u679C\uFF0C\u6216\u7528 expectedSeq=${done2.task.seq} \u8C03\u7528 task_run(action="resume") \u7EED\u6D3E\u3002`
+          };
+        }
+        const finalTurn = ev.turn;
+        let summary = extractTurnText(finalTurn, "agentMessage");
+        if (!summary) {
+          const page = await client.threadTurnsList({
+            threadId: activeThreadId,
+            sortDirection: "desc",
+            limit: 1,
+            itemsView: "full"
+          }).catch(() => null);
+          const latest = (page?.data ?? page?.turns)?.[0];
+          if (latest?.id === finalTurn.id) {
+            summary = extractTurnText(latest, "agentMessage");
+          }
+        }
+        const rev = computeRevision(task.worktree, task.base_sha, sandboxConfig.extraWritablePaths);
+        const revHash = rev.ok ? rev.revision : null;
+        let runStatus;
+        let nextState;
+        if (blockedReason) {
+          runStatus = "blocked";
+          nextState = "paused";
+        } else if (watchdogReason) {
+          runStatus = "interrupted";
+          nextState = "paused";
+        } else if (finalTurn.status === "completed") {
+          runStatus = "completed";
+          nextState = action === "analyze" ? "ready" : "review";
+        } else if (finalTurn.status === "interrupted") {
+          runStatus = "interrupted";
+          nextState = "paused";
+        } else {
+          runStatus = "failed";
+          nextState = "paused";
+        }
+        const bgStore = TaskStore.open(this.dbPath);
+        let done;
+        try {
+          done = bgStore.finishRun({
+            repo: task.repo,
+            task: task.task,
+            seq,
+            status: runStatus,
+            turnId: finalTurn.id,
+            summary: blockedReason ?? watchdogReason ?? (truncatePreservingTail(summary, 6e3, 2e3) || finalTurn.error?.message || finalTurn.status || null),
+            taskPatch: {
+              state: nextState,
+              writer: null,
+              last_turn: finalTurn.id,
+              revision: revHash,
+              ...nextState === "review" ? { review_kind: "pending" } : {}
+            }
+          });
+        } finally {
+          bgStore.close();
+        }
+        return {
+          status: runStatus,
+          appliedToTask: done.appliedToTask,
+          task: task.task,
+          worktree: task.worktree,
+          threadId: activeThreadId,
+          threadUrl: `codex://threads/${activeThreadId}`,
+          projectId,
+          threadEffort,
+          effectiveEffort,
+          turnId: finalTurn.id,
+          turnStatus: finalTurn.status ?? "unknown",
+          seq: done.task.seq,
+          state: done.task.state,
+          fixes: done.task.fixes,
+          revision: revHash,
+          revisionError: rev.ok ? void 0 : rev.reason,
+          sandbox,
+          blockedReason: blockedReason ?? void 0,
+          watchdogReason: watchdogReason ?? void 0,
+          summary: truncatePreservingTail(summary, 6e3, 2e3)
+        };
+      } catch (bgErr) {
+        const errMsg = bgErr instanceof Error ? bgErr.message : String(bgErr);
+        try {
+          const fallbackStore = TaskStore.open(this.dbPath);
+          try {
+            fallbackStore.finishRun({
+              repo: task.repo,
+              task: task.task,
+              seq,
+              status: "unverified",
+              turnId: activeTurnId,
+              summary: `\u540E\u53F0\u8F6E\u6B21\u6536\u5C3E\u5F02\u5E38\uFF1A${errMsg}`,
+              taskPatch: { state: "paused", writer: null, last_turn: activeTurnId }
+            });
+          } finally {
+            fallbackStore.close();
+          }
+        } catch {
+        }
+        return {
+          status: "unverified",
+          task: task.task,
+          worktree: task.worktree,
+          threadId: activeThreadId,
+          turnId: activeTurnId,
+          seq,
+          state: "paused",
+          sandbox,
+          reason: `\u540E\u53F0\u8F6E\u6B21\u6536\u5C3E\u5F02\u5E38\uFF1A${errMsg}`,
+          nextAction: `\u540E\u53F0\u843D\u76D8\u51FA\u73B0\u5F02\u5E38\uFF0C\u8BF7\u8C03\u7528 task_status(task="${task.task}", includeSummary=true) \u6838\u67E5\u5E76\u5FC5\u8981\u65F6\u8C03\u7528 task_pause \u6E05\u7406\u3002`
+        };
+      } finally {
+        settled = true;
+        await cleanupClient();
+      }
+    });
+    donePromise.catch(() => {
+    });
+    const session = {
+      client,
+      threadId: activeThreadId,
+      turnId: activeTurnId,
+      seq,
+      action,
+      threadEffort,
+      effectiveEffort,
+      done: donePromise,
+      isSettled: () => settled,
+      getActivitySnapshot,
+      interrupt: async () => {
+        if (settled) {
+          return { confirmedStopped: true, latestTurnId: activeTurnId };
+        }
+        let confirmedStopped = false;
+        let latestTurnId = activeTurnId;
+        let interruptErrMsg = null;
+        try {
+          await client.turnInterrupt({ threadId: activeThreadId, turnId: activeTurnId });
+        } catch (err) {
+          if (!isTurnAlreadyStoppedError(err)) {
+            interruptErrMsg = err instanceof Error ? err.message : String(err);
+          }
+        }
+        if (!interruptErrMsg) {
+          const deadline = Date.now() + this.interruptTimeoutMs;
+          while (!settled && Date.now() < deadline) {
+            const check2 = await client.threadTurnsList({
+              threadId: activeThreadId,
+              sortDirection: "desc",
+              limit: 1
+            }).catch(() => null);
+            const cur = (check2?.data ?? check2?.turns)?.[0];
+            if (cur?.id) latestTurnId = cur.id;
+            if (!cur?.status || !ACTIVE_TURN_STATUSES2.has(cur.status)) {
+              confirmedStopped = true;
+              signal.resolve({ turn: cur ?? { id: activeTurnId, status: "interrupted" } });
+              await donePromise;
+              break;
+            }
+            await sleep2(Math.min(this.pollIntervalMs, 250));
+          }
+        }
+        if (settled) {
+          confirmedStopped = true;
+        } else {
+          const reason = watchdogReason ? interruptErrMsg ? `${watchdogReason}\uFF08turn/interrupt \u5F02\u5E38\uFF1A${interruptErrMsg}\uFF09` : `${watchdogReason}\uFF08\u7B49\u5F85\u505C\u6B62\u786E\u8BA4\u8D85\u65F6\uFF0C\u5DF2\u5F3A\u5236\u6536\u655B\u5E76\u91CA\u653E\u8FDE\u63A5\uFF09` : interruptErrMsg ? `\u4E2D\u65AD\u8BF7\u6C42\u5931\u8D25\uFF08${interruptErrMsg}\uFF09\uFF0C\u5DF2\u5F3A\u5236\u6536\u655B\u5E76\u91CA\u653E\u8FDE\u63A5\u3002` : "\u4E2D\u65AD\u7B49\u5F85\u8D85\u65F6\uFF08\u672A\u5728\u9650\u671F\u5185\u786E\u8BA4\u505C\u6B62\uFF09\uFF0C\u5DF2\u5F3A\u5236\u6536\u655B\u5E76\u91CA\u653E\u8FDE\u63A5\u3002";
+          signal.resolve({ forcedStop: { confirmedStopped: false, reason } });
+          await donePromise;
+        }
+        return { confirmedStopped, latestTurnId };
+      }
+    };
+    this.activeTurns.set(key, session);
+    const watchdogTickMs = Math.min(5e3, Math.max(40, Math.floor(Math.min(idleTimeoutMs, maxTurnDurationMs) / 4)));
+    let watchdogTriggered = false;
+    watchdogTimer = setInterval(() => {
+      if (settled || watchdogTriggered) return;
+      const now = Date.now();
+      const idleMs = now - lastActivityAtMs;
+      const elapsedMs = now - startedAtMs;
+      const currentIdleLimit = getEffectiveIdleTimeoutMs();
+      if (idleMs >= currentIdleLimit) {
+        watchdogTriggered = true;
+        const cmdNote = currentCommand ? `\uFF08\u8FD0\u884C\u4E2D\u547D\u4EE4\uFF1A${currentCommand}\uFF09` : "";
+        watchdogReason = `\u8FDE\u7EED ${Math.round(idleMs / 1e3)}s \u65E0\u4EFB\u4F55\u8FDB\u5EA6\u4E8B\u4EF6\uFF08\u7A7A\u95F2\u8D85\u65F6\u9608\u503C ${Math.round(currentIdleLimit / 1e3)}s\uFF0C\u6700\u540E\u6D3B\u52A8\uFF1A${latestActivity}${cmdNote}\uFF09\uFF0C\u770B\u95E8\u72D7\u5DF2\u81EA\u52A8\u4E2D\u65AD\u5361\u6B7B\u8F6E\u6B21\u3002`;
+        void session.interrupt().catch(() => {
+        });
+      } else if (elapsedMs >= maxTurnDurationMs) {
+        watchdogTriggered = true;
+        watchdogReason = `\u5355\u8F6E\u603B\u8017\u65F6\u5DF2\u8FBE ${Math.round(elapsedMs / 1e3)}s\uFF08\u8D85\u8FC7\u5B89\u5168\u4E0A\u9650 ${Math.round(maxTurnDurationMs / 1e3)}s\uFF09\uFF0C\u770B\u95E8\u72D7\u5DF2\u81EA\u52A8\u4E2D\u65AD\u4EE5\u9632\u65E0\u9650\u8FD0\u884C\u3002`;
+        void session.interrupt().catch(() => {
+        });
+      }
+    }, watchdogTickMs);
+    watchdogTimer.unref();
+    const effectiveWait = Math.min(Math.max(0, waitSeconds), MAX_DISPATCH_WAIT_SECONDS);
+    if (effectiveWait <= 0 && !settled) {
+      return {
+        handedOff: true,
+        result: {
+          status: "running",
+          task: task.task,
+          threadId: activeThreadId,
+          threadUrl: `codex://threads/${activeThreadId}`,
+          projectId,
+          threadEffort,
+          effectiveEffort,
+          turnId: activeTurnId,
+          seq,
+          state: "running",
+          fixes: task.fixes,
+          sandbox,
+          ...getActivitySnapshot(),
+          nextAction: `\u540E\u53F0 Codex \u8F6E\u6B21\u5DF2\u542F\u52A8\u5E76\u6258\u7BA1\u6267\u884C\uFF08\u6301\u7EED\u6709\u8FDB\u5EA6\u4F1A\u81EA\u52A8\u7EED\u671F\uFF09\uFF1B\u8BF7\u8C03\u7528 task_status(task="${task.task}", waitSeconds=60, includeSummary=true) \u7B49\u5F85\u5B8C\u6210\u5E76\u81EA\u52A8\u6536\u655B\u72B6\u6001\uFF0C\u6216\u8C03\u7528 task_pause(task="${task.task}", expectedSeq=${seq}) \u4E2D\u65AD\u3002`
+        }
+      };
+    }
+    const ac = new AbortController();
+    const raced = await Promise.race([
+      donePromise.then((res) => ({ kind: "done", res })),
+      sleep2(effectiveWait * 1e3, "timeout", { signal: ac.signal }).then(() => ({ kind: "timeout" })).catch(() => ({ kind: "aborted" }))
+    ]);
+    ac.abort();
+    if (raced.kind === "done") {
+      return { handedOff: true, result: raced.res };
+    }
+    return {
+      handedOff: true,
+      result: {
+        status: "running_timeout",
+        task: task.task,
+        threadId: activeThreadId,
+        threadUrl: `codex://threads/${activeThreadId}`,
+        projectId,
+        threadEffort,
+        effectiveEffort,
+        turnId: activeTurnId,
+        seq,
+        state: "running",
+        fixes: task.fixes,
+        waitSeconds: effectiveWait,
+        sandbox,
+        ...getActivitySnapshot(),
+        reason: `\u5206\u6BB5\u7B49\u5F85 ${effectiveWait}s \u5230\u671F\uFF0C\u540E\u53F0 Codex \u8F6E\u6B21\u4ECD\u5728\u7EE7\u7EED\u6267\u884C\uFF08\u672A\u88AB\u4E2D\u65AD\uFF1B\u770B\u95E8\u72D7\u4EC5\u5728\u8FDE\u7EED\u65E0\u8FDB\u5EA6\u8D85\u8FC7\u7A7A\u95F2\u9608\u503C\u65F6\u624D\u4E2D\u65AD\uFF09\u3002`,
+        nextAction: `\u8BF7\u8C03\u7528 task_status(task="${task.task}", waitSeconds=60, includeSummary=true) \u7EE7\u7EED\u7B49\u5F85\u5E76\u5728\u5B8C\u6210\u540E\u81EA\u52A8\u6536\u655B\u72B6\u6001\uFF1B\u5982\u9700\u4E3B\u52A8\u7EC8\u6B62\u518D\u8C03\u7528 task_pause(task="${task.task}", expectedSeq=${seq})\uFF0C\u7981\u6B62\u76F2\u76EE\u91CD\u6D3E\u6216\u4E3A\u8D76\u8D85\u65F6\u800C\u964D\u6863 effort\u3002`
+      }
+    };
   }
   async taskRun(input, rawContext) {
     const ctx = context.parse(rawContext);
@@ -23192,8 +24344,11 @@ var CodeBatonService = class {
           throw Error(`\u4EFB\u52A1 ${existing.task} \u5DF2\u5173\u95ED\uFF0C\u8BF7\u6838\u5BF9\u76EE\u5F55\u4E0E\u5206\u652F\u540E\u663E\u5F0F\u91CD\u5F00\u6216\u4F7F\u7528\u65B0\u4EFB\u52A1\u53F7\u3002`);
         }
       }
+      const resolvedSandbox = resolveTaskSandboxConfig(input, existing?.sandbox_config, ws.worktree, worktree, this.dbPath);
+      const sandboxCfg = resolvedSandbox.config;
+      const expectedThreadCwd = sandboxCfg.workspaceRoot ?? ws.worktree;
       if (input.action === "takeover") {
-        const rev = computeRevision(ws.worktree, existing?.base_sha ?? ws.headSha);
+        const rev = computeRevision(ws.worktree, existing?.base_sha ?? ws.headSha, sandboxCfg.extraWritablePaths);
         const brief = serializeBrief(input, existing?.brief);
         if (!existing) {
           const created = store.createTask({
@@ -23208,7 +24363,8 @@ var CodeBatonService = class {
             writer: "gemini",
             revision: rev.ok ? rev.revision : null,
             review_kind: "pending",
-            brief
+            brief,
+            sandbox_config: resolvedSandbox.serialized
           });
           return {
             status: "taken_over",
@@ -23221,6 +24377,7 @@ var CodeBatonService = class {
             state: created.state,
             writer: created.writer,
             revision: created.revision,
+            sandbox: describeSandboxCapabilities(ws.worktree, sandboxCfg),
             conversationId: ctx.conversationId
           };
         }
@@ -23240,7 +24397,8 @@ var CodeBatonService = class {
           patch: {
             gemini_id: ctx.conversationId,
             brief,
-            revision: rev.ok ? rev.revision : existing.revision
+            revision: rev.ok ? rev.revision : existing.revision,
+            ...resolvedSandbox.serialized !== null ? { sandbox_config: resolvedSandbox.serialized } : {}
           }
         });
         if (reserved.duplicate) {
@@ -23268,6 +24426,7 @@ var CodeBatonService = class {
           state: done.task.state,
           writer: done.task.writer,
           revision: done.task.revision,
+          sandbox: describeSandboxCapabilities(ws.worktree, sandboxCfg),
           conversationId: ctx.conversationId
         };
       }
@@ -23297,17 +24456,18 @@ var CodeBatonService = class {
             };
           }
         }
-        const rev = computeRevision(ws.worktree, existing?.base_sha ?? ws.headSha);
+        const rev = computeRevision(ws.worktree, existing?.base_sha ?? ws.headSha, sandboxCfg.extraWritablePaths);
         if (!rev.ok) throw Error(rev.reason);
         const client2 = this.createClient();
         let threadId;
         let projectId;
         let latestTurnId;
         let threadName;
+        let threadEffort;
         try {
           const { thread } = await client2.threadRead({ threadId: input.bindThreadId, includeTurns: false });
           if (thread.archived) throw Error("\u76EE\u6807 Codex \u7EBF\u7A0B\u5DF2\u5F52\u6863\uFF0C\u8BF7\u5148\u53D6\u6D88\u5F52\u6863\u6216\u9009\u62E9\u6D3B\u8DC3\u7EBF\u7A0B\u3002");
-          verifyThreadMatches(thread, input.bindThreadId, input.projectId ?? existing?.project_id ?? null, ws.worktree);
+          verifyThreadMatches(thread, input.bindThreadId, input.projectId ?? existing?.project_id ?? null, ws.worktree, expectedThreadCwd);
           if (thread.projectId) {
             const { project } = await client2.projectRead({ projectId: thread.projectId });
             if (!projectMatchesRoots(project, ws.repo, ws.worktree)) {
@@ -23327,6 +24487,7 @@ var CodeBatonService = class {
           projectId = thread.projectId ?? null;
           latestTurnId = latest?.id ?? null;
           threadName = thread.name?.trim() || null;
+          threadEffort = thread.reasoningEffort ?? null;
         } finally {
           await client2.close();
         }
@@ -23348,7 +24509,8 @@ var CodeBatonService = class {
             last_turn: latestTurnId,
             revision: rev.revision,
             review_kind: "pending",
-            brief
+            brief,
+            sandbox_config: resolvedSandbox.serialized
           });
         }
         const expectedSeq = existing ? input.expectedSeq : 0;
@@ -23368,7 +24530,8 @@ var CodeBatonService = class {
             last_turn: latestTurnId,
             revision: rev.revision,
             review_kind: "pending",
-            brief
+            brief,
+            ...resolvedSandbox.serialized !== null ? { sandbox_config: resolvedSandbox.serialized } : {}
           }
         });
         if (reserved.duplicate) {
@@ -23396,11 +24559,14 @@ var CodeBatonService = class {
           threadId,
           threadUrl: `codex://threads/${threadId}`,
           projectId,
+          threadEffort,
+          effectiveEffort: threadEffort,
           turnId: latestTurnId,
           seq: done.task.seq,
           state: done.task.state,
           revision: done.task.revision,
           reviewKind: done.task.review_kind,
+          sandbox: describeSandboxCapabilities(ws.worktree, sandboxCfg),
           conversationId: ctx.conversationId
         };
       }
@@ -23422,24 +24588,27 @@ var CodeBatonService = class {
         }
         const latestRun = priorRuns.at(-1);
         if (latestRun && (latestRun.status === "pending" || latestRun.status === "running" || latestRun.status === "unverified")) {
+          const nextAction = latestRun.status === "running" ? `\u8BF7\u5148\u8C03\u7528 task_status(task="${existing.task}", waitSeconds=60, includeSummary=true) \u7B49\u5F85\u8BE5\u8F6E\u6B21\u5B8C\u6210\u5E76\u81EA\u52A8\u6536\u655B\uFF0C\u6216\u8C03\u7528 task_pause(task="${existing.task}", expectedSeq=${existing.seq}) \u4E3B\u52A8\u4E2D\u65AD\u3002` : `\u68C0\u6D4B\u5230\u672A\u6536\u655B\u7684 ${latestRun.action} \u8BB0\u5F55\uFF08seq=${latestRun.seq}, status=${latestRun.status}\uFF09\uFF1B\u8BF7\u5148\u8C03\u7528 task_status(task="${existing.task}") \u6838\u67E5\uFF0C\u6216\u8C03\u7528 task_pause(task="${existing.task}", expectedSeq=${existing.seq}) \u6E05\u7406\u540E\u518D\u7EED\u6D3E\u3002`;
           return {
             status: "needs_inspection",
             task: existing.task,
             seq: existing.seq,
             state: existing.state,
             pendingRun: latestRun,
-            reason: "\u4E0A\u4E00\u6B21\u6D3E\u53D1\u5C1A\u672A\u786E\u8BA4\u7ED3\u675F\uFF0C\u7981\u6B62\u81EA\u52A8\u91CD\u6D3E\u6216\u65B0\u5EFA\u7EBF\u7A0B\u3002\u8BF7\u5148\u4F7F\u7528 task_status \u6838\u67E5\u6216 task_pause \u4E2D\u65AD\u3002"
+            reason: "\u4E0A\u4E00\u6B21\u6D3E\u53D1\u5C1A\u672A\u786E\u8BA4\u7ED3\u675F\uFF0C\u7981\u6B62\u81EA\u52A8\u91CD\u6D3E\u6216\u65B0\u5EFA\u7EBF\u7A0B\u3002\u8BF7\u5148\u4F7F\u7528 task_status \u6838\u67E5\u6216 task_pause \u4E2D\u65AD\u3002",
+            nextAction
           };
         }
       }
       const client = this.createClient();
+      let handedOff = false;
       try {
         let boundThreadId = existing?.thread_id ?? null;
         let boundProjectId = existing?.project_id ?? null;
         let boundLastTurn = existing?.last_turn ?? null;
         if (!existing && input.bindThreadId) {
           const { thread } = await client.threadRead({ threadId: input.bindThreadId, includeTurns: false });
-          verifyThreadMatches(thread, input.bindThreadId, input.projectId ?? null, ws.worktree);
+          verifyThreadMatches(thread, input.bindThreadId, input.projectId ?? null, ws.worktree, expectedThreadCwd);
           if (thread.projectId) {
             const { project } = await client.projectRead({ projectId: thread.projectId });
             if (!projectMatchesRoots(project, ws.repo, ws.worktree)) {
@@ -23457,7 +24626,7 @@ var CodeBatonService = class {
         }
         if (existing?.thread_id) {
           const { thread } = await client.threadRead({ threadId: existing.thread_id, includeTurns: false });
-          verifyThreadMatches(thread, existing.thread_id, existing.project_id, existing.worktree);
+          verifyThreadMatches(thread, existing.thread_id, existing.project_id, existing.worktree, expectedThreadCwd);
           const page = await client.threadTurnsList({
             threadId: existing.thread_id,
             sortDirection: "desc",
@@ -23475,7 +24644,8 @@ var CodeBatonService = class {
               turnStatus: latest.status,
               seq: existing.seq,
               state: existing.state,
-              reason: "Codex \u7EBF\u7A0B\u5F53\u524D\u4ECD\u6709\u6D3B\u52A8\u8F6E\u6B21\uFF0C\u7981\u6B62\u5E76\u53D1\u6D3E\u53D1\u3002"
+              reason: "Codex \u7EBF\u7A0B\u5F53\u524D\u4ECD\u6709\u6D3B\u52A8\u8F6E\u6B21\uFF0C\u7981\u6B62\u5E76\u53D1\u6D3E\u53D1\u3002",
+              nextAction: `\u8BF7\u8C03\u7528 task_status(task="${existing.task}", waitSeconds=60, includeSummary=true) \u7B49\u5F85\u7ED3\u675F\uFF0C\u6216\u8C03\u7528 task_pause(task="${existing.task}", expectedSeq=${existing.seq}) \u4E2D\u65AD\u3002`
             };
           }
           if (existing.last_turn && latest?.id && latest.id !== existing.last_turn) {
@@ -23493,7 +24663,8 @@ var CodeBatonService = class {
                 latestTurnId: latest.id,
                 seq: existing.seq,
                 newTurns: newTurns.reverse().map(summarizeManualTurn),
-                reason: "\u68C0\u6D4B\u5230 Codex \u7EBF\u7A0B\u4E2D\u5B58\u5728\u672A\u786E\u8BA4\u7684\u65B0\u589E\u4EBA\u5DE5\u8F6E\u6B21\u3002\u5DF2\u963B\u6B62\u65E7\u6307\u4EE4\u6D3E\u53D1\uFF0C\u8BF7\u5148\u6838\u5BF9\u65B0\u589E\u7EA6\u675F\u540E\u518D\u5E26 ackTurnId \u7EED\u6D3E\u3002"
+                reason: "\u68C0\u6D4B\u5230 Codex \u7EBF\u7A0B\u4E2D\u5B58\u5728\u672A\u786E\u8BA4\u7684\u65B0\u589E\u4EBA\u5DE5\u8F6E\u6B21\u3002\u5DF2\u963B\u6B62\u65E7\u6307\u4EE4\u6D3E\u53D1\uFF0C\u8BF7\u5148\u6838\u5BF9\u65B0\u589E\u7EA6\u675F\u540E\u518D\u5E26 ackTurnId \u7EED\u6D3E\u3002",
+                nextAction: `\u8BF7\u6838\u5BF9 newTurns \u4E2D\u65B0\u589E\u7684\u4EBA\u5DE5\u7EA6\u675F\u540E\uFF0C\u643A\u5E26 expectedSeq=${existing.seq} \u4E0E ackTurnId="${latest.id}" \u91CD\u65B0\u8C03\u7528 task_run\u3002`
               };
             }
           }
@@ -23501,7 +24672,7 @@ var CodeBatonService = class {
         const brief = serializeBrief(input, existing?.brief);
         let taskRecord = existing;
         if (!taskRecord) {
-          const rev = computeRevision(ws.worktree, ws.headSha);
+          const rev = computeRevision(ws.worktree, ws.headSha, sandboxCfg.extraWritablePaths);
           taskRecord = store.createTask({
             repo: ws.repo,
             task: taskId,
@@ -23517,9 +24688,13 @@ var CodeBatonService = class {
             last_turn: boundLastTurn,
             revision: rev.ok ? rev.revision : null,
             review_kind: "pending",
-            brief
+            brief,
+            sandbox_config: resolvedSandbox.serialized
           });
         }
+        const previousState = taskRecord.state;
+        const previousFixes = taskRecord.fixes;
+        const previousReviewKind = taskRecord.review_kind;
         const expectedSeq = existing ? input.expectedSeq : 0;
         const reserved = store.reserveRun({
           repo: taskRecord.repo,
@@ -23533,7 +24708,8 @@ var CodeBatonService = class {
           patch: {
             gemini_id: ctx.conversationId,
             brief,
-            ...input.ackTurnId ? { last_turn: input.ackTurnId } : {}
+            ...input.ackTurnId ? { last_turn: input.ackTurnId } : {},
+            ...resolvedSandbox.serialized !== null ? { sandbox_config: resolvedSandbox.serialized } : {}
           }
         });
         if (reserved.duplicate) {
@@ -23546,32 +24722,28 @@ var CodeBatonService = class {
           };
         }
         const promptText = buildHandoffPrompt(reserved.task.task, reserved.task.title, input);
-        try {
-          return await this.executeCodexTurn({
-            store,
-            client,
-            task: reserved.task,
-            seq: reserved.seq,
-            requestId,
-            action: input.action,
-            promptText,
-            explicitProjectId: input.projectId,
-            effort: input.effort,
-            waitSeconds: input.waitSeconds ?? 120
-          });
-        } catch (err) {
-          store.finishRun({
-            repo: reserved.task.repo,
-            task: reserved.task.task,
-            seq: reserved.seq,
-            status: "unverified",
-            summary: err instanceof Error ? err.message : String(err),
-            taskPatch: { state: "paused", writer: null }
-          });
-          throw err;
-        }
+        const outcome = await this.executeCodexTurn({
+          store,
+          client,
+          task: reserved.task,
+          seq: reserved.seq,
+          requestId,
+          action: input.action,
+          promptText,
+          explicitProjectId: input.projectId,
+          effort: input.effort,
+          waitSeconds: input.waitSeconds ?? MAX_DISPATCH_WAIT_SECONDS,
+          idleTimeoutSeconds: input.idleTimeoutSeconds,
+          maxTurnDurationSeconds: input.maxTurnDurationSeconds,
+          sandboxConfig: sandboxCfg,
+          previousState,
+          previousFixes,
+          previousReviewKind
+        });
+        handedOff = outcome.handedOff;
+        return outcome.result;
       } finally {
-        await client.close();
+        if (!handedOff) await client.close();
       }
     } finally {
       store.close();
@@ -23590,6 +24762,9 @@ var CodeBatonService = class {
       }
       if (existing.worktree !== ws.worktree) {
         throw Error("\u4EFB\u52A1\u5DE5\u4F5C\u76EE\u5F55\u4E0E\u5F53\u524D\u5DE5\u4F5C\u533A\u4E0D\u5339\u914D\u3002");
+      }
+      if (existing.state === "closed") {
+        throw Error(`\u4EFB\u52A1 ${existing.task} \u5DF2\u5173\u95ED\uFF0C\u4E0D\u80FD\u518D\u6B21\u6682\u505C\u3002`);
       }
       const requestId = input.requestId?.trim() || randomUUID();
       const reserved = store.reserveRun({
@@ -23615,44 +24790,81 @@ var CodeBatonService = class {
       let interruptedTurnId = null;
       let confirmedStopped = true;
       let latestTurnId = existing.last_turn;
-      if (existing.thread_id) {
-        const client = this.createClient();
-        try {
-          const page = await client.threadTurnsList({
-            threadId: existing.thread_id,
-            sortDirection: "desc",
-            limit: 1
-          });
-          const latest = (page.data ?? page.turns)?.[0];
-          const targetTurn = input.turnId ?? (latest?.status && ACTIVE_TURN_STATUSES2.has(latest.status) ? latest.id : null);
-          if (targetTurn) {
-            interruptedTurnId = targetTurn;
-            await client.turnInterrupt({ threadId: existing.thread_id, turnId: targetTurn });
-            const deadline = Date.now() + 5e3;
-            confirmedStopped = false;
-            while (Date.now() < deadline) {
-              const check2 = await client.threadTurnsList({
-                threadId: existing.thread_id,
-                sortDirection: "desc",
-                limit: 1
-              });
-              const cur = (check2.data ?? check2.turns)?.[0];
-              if (cur?.id) latestTurnId = cur.id;
-              if (!cur?.status || !ACTIVE_TURN_STATUSES2.has(cur.status)) {
-                confirmedStopped = true;
-                break;
+      try {
+        const key = this.taskKey(existing.repo, existing.task);
+        const activeSession = this.activeTurns.get(key);
+        if (activeSession) {
+          interruptedTurnId = input.turnId ?? activeSession.turnId;
+          const stopped = await activeSession.interrupt();
+          confirmedStopped = stopped.confirmedStopped;
+          if (stopped.latestTurnId) latestTurnId = stopped.latestTurnId;
+        } else if (existing.thread_id) {
+          const client = this.createClient();
+          try {
+            const page = await client.threadTurnsList({
+              threadId: existing.thread_id,
+              sortDirection: "desc",
+              limit: 1
+            });
+            const latest = (page.data ?? page.turns)?.[0];
+            if (latest?.id) latestTurnId = latest.id;
+            const latestIsActive = Boolean(latest?.status && ACTIVE_TURN_STATUSES2.has(latest.status));
+            if (!latestIsActive) {
+              confirmedStopped = true;
+              if (input.turnId && latest?.id === input.turnId) {
+                interruptedTurnId = input.turnId;
               }
-              await sleep2(Math.min(this.pollIntervalMs, 250));
+            } else {
+              const targetTurn = input.turnId ?? latest.id;
+              interruptedTurnId = targetTurn;
+              try {
+                await client.turnInterrupt({ threadId: existing.thread_id, turnId: targetTurn });
+              } catch (err) {
+                if (!isTurnAlreadyStoppedError(err)) {
+                  throw err;
+                }
+              }
+              const deadline = Date.now() + 5e3;
+              confirmedStopped = false;
+              while (Date.now() < deadline) {
+                const check2 = await client.threadTurnsList({
+                  threadId: existing.thread_id,
+                  sortDirection: "desc",
+                  limit: 1
+                });
+                const cur = (check2.data ?? check2.turns)?.[0];
+                if (cur?.id) latestTurnId = cur.id;
+                if (!cur?.status || !ACTIVE_TURN_STATUSES2.has(cur.status)) {
+                  confirmedStopped = true;
+                  break;
+                }
+                await sleep2(Math.min(this.pollIntervalMs, 250));
+              }
             }
-          } else if (latest?.id) {
-            latestTurnId = latest.id;
+            await client.threadUnsubscribe({ threadId: existing.thread_id }).catch(() => {
+            });
+          } finally {
+            await client.close();
           }
-          await client.threadUnsubscribe({ threadId: existing.thread_id }).catch(() => {
-          });
-        } finally {
-          await client.close();
         }
+      } catch (err) {
+        store.finishRun({
+          repo: existing.repo,
+          task: existing.task,
+          seq: reserved.seq,
+          status: "unverified",
+          turnId: interruptedTurnId ?? latestTurnId,
+          summary: err instanceof Error ? err.message : String(err),
+          taskPatch: {
+            state: "paused",
+            writer: null,
+            ...latestTurnId ? { last_turn: latestTurnId } : {}
+          }
+        });
+        throw err;
       }
+      const sandboxCfg = parseSandboxConfig(existing.sandbox_config);
+      const rev = computeRevision(existing.worktree, existing.base_sha, sandboxCfg.extraWritablePaths);
       const done = store.finishRun({
         repo: existing.repo,
         task: existing.task,
@@ -23663,7 +24875,8 @@ var CodeBatonService = class {
         taskPatch: {
           state: "paused",
           writer: null,
-          ...latestTurnId ? { last_turn: latestTurnId } : {}
+          ...latestTurnId ? { last_turn: latestTurnId } : {},
+          ...rev.ok ? { revision: rev.revision } : {}
         }
       });
       return {
@@ -23674,7 +24887,8 @@ var CodeBatonService = class {
         interruptedTurnId,
         confirmedStopped,
         seq: done.task.seq,
-        state: done.task.state
+        state: done.task.state,
+        nextAction: confirmedStopped ? `\u4EFB\u52A1\u5DF2\u5B89\u5168\u6682\u505C\uFF08seq=${done.task.seq}\uFF09\uFF1B\u53EF\u7528 expectedSeq=${done.task.seq} \u8C03\u7528 task_run(action="resume") \u7EED\u6D3E\uFF0C\u6216\u8C03\u7528 task_run(action="takeover") \u5207\u5355\u7AEF\u6A21\u5F0F\u3002` : `\u4E2D\u65AD\u72B6\u6001\u5F85\u6838\u5B9E\uFF1B\u8BF7\u8C03\u7528 task_status(task="${done.task.task}") \u786E\u8BA4\u7EBF\u7A0B\u5DF2\u505C\u6B62\u3002`
       };
     } finally {
       store.close();
@@ -23694,10 +24908,17 @@ var CodeBatonService = class {
       if (existing.worktree !== ws.worktree) {
         throw Error("\u4EFB\u52A1\u5DE5\u4F5C\u76EE\u5F55\u4E0E\u5F53\u524D\u5DE5\u4F5C\u533A\u4E0D\u5339\u914D\u3002");
       }
+      const requestId = input.requestId?.trim() || randomUUID();
+      const dupRun = store.listRuns(existing.repo, existing.task).find((r) => r.request_id === requestId);
+      if (dupRun) {
+        return { status: "duplicate", task: existing.task, seq: existing.seq, state: existing.state };
+      }
+      if (existing.state === "closed") {
+        throw Error(`\u4EFB\u52A1 ${existing.task} \u5DF2\u5173\u95ED\uFF0C\u7981\u6B62\u518D\u6B21\u63D0\u4EA4 Review \u7ED3\u8BBA\u3002`);
+      }
       if (existing.seq !== input.expectedSeq) {
         throw Error(`\u4EFB\u52A1\u5E8F\u53F7\u5DF2\u53D8\u5316\uFF08\u671F\u671B ${input.expectedSeq}\uFF0C\u5F53\u524D ${existing.seq}\uFF0C\u72B6\u6001 ${existing.state}\uFF09\uFF0C\u8BF7\u5148\u5237\u65B0\u72B6\u6001\u3002`);
       }
-      const requestId = input.requestId?.trim() || randomUUID();
       if (input.verdict === "close") {
         if (existing.state === "running") {
           throw Error("\u4EFB\u52A1\u4ECD\u5728\u6267\u884C\u4E2D\uFF0C\u8BF7\u5148\u7B49\u5F85\u7ED3\u675F\u6216\u8C03\u7528 task_pause \u540E\u518D\u5173\u95ED\u3002");
@@ -23788,17 +25009,16 @@ var CodeBatonService = class {
       if (!input.revision) {
         throw Error("\u63D0\u4EA4 pass/reject \u7ED3\u8BBA\u5FC5\u987B\u4F20\u5165\u5F53\u524D\u6838\u9A8C\u8FC7\u7684 revision\u3002");
       }
-      const rev = computeRevision(existing.worktree, existing.base_sha);
+      const sandboxCfg = parseSandboxConfig(existing.sandbox_config);
+      const rev = computeRevision(existing.worktree, existing.base_sha, sandboxCfg.extraWritablePaths);
       if (!rev.ok) {
         throw Error(`\u65E0\u6CD5\u53EF\u9760\u8BA1\u7B97\u5F53\u524D\u4EE3\u7801\u7248\u672C\u6458\u8981\uFF0C\u7981\u6B62\u901A\u8FC7\u6216\u9000\u56DE\uFF1A${rev.reason}`);
       }
       if (rev.revision !== input.revision) {
         throw Error(`\u5DE5\u4F5C\u533A\u4EE3\u7801\u7248\u672C\u5DF2\u53D8\u5316\uFF08\u63D0\u4EA4\u5BA1\u67E5 ${input.revision}\uFF0C\u5F53\u524D ${rev.revision}\uFF09\uFF0C\u65E7 Review \u7ED3\u8BBA\u5DF2\u5931\u6548\uFF0C\u8BF7\u91CD\u65B0\u53D6\u5DEE\u5F02\u540E\u590D\u5BA1\u3002`);
       }
-      if (existing.revision && existing.revision !== rev.revision) {
-        throw Error(`\u5DE5\u4F5C\u533A\u4EE3\u7801\u5DF2\u504F\u79BB\u5DF2\u8BB0\u5F55\u68C0\u67E5\u70B9\uFF08\u8BB0\u5F55 ${existing.revision}\uFF0C\u5F53\u524D ${rev.revision}\uFF09\uFF0C\u8BF7\u5148\u66F4\u65B0\u68C0\u67E5\u70B9\u518D\u590D\u5BA1\u3002`);
-      }
       let latestTurnId = existing.last_turn;
+      let acceptedNewDesktopTurn = false;
       if (existing.thread_id) {
         const client2 = this.createClient();
         try {
@@ -23816,10 +25036,16 @@ var CodeBatonService = class {
           if (expectedTurn && latest.id !== expectedTurn) {
             throw Error(`Codex \u8F6E\u6B21\u5DF2\u53D8\u5316\uFF08\u671F\u671B ${expectedTurn}\uFF0C\u6700\u65B0 ${latest.id}\uFF09\uFF0C\u65E7 Review \u7ED3\u8BBA\u5DF2\u5931\u6548\u3002`);
           }
+          if (existing.last_turn && latest.id !== existing.last_turn && input.turnId === latest.id && existing.writer !== "gemini") {
+            acceptedNewDesktopTurn = true;
+          }
           latestTurnId = latest.id;
         } finally {
           await client2.close();
         }
+      }
+      if (!acceptedNewDesktopTurn && existing.revision && existing.revision !== rev.revision) {
+        throw Error(`\u5DE5\u4F5C\u533A\u4EE3\u7801\u5DF2\u504F\u79BB\u5DF2\u8BB0\u5F55\u68C0\u67E5\u70B9\uFF08\u8BB0\u5F55 ${existing.revision}\uFF0C\u5F53\u524D ${rev.revision}\uFF09\uFF0C\u8BF7\u5148\u66F4\u65B0\u68C0\u67E5\u70B9\u518D\u590D\u5BA1\u3002`);
       }
       if (input.verdict === "pass") {
         const reviewKind = input.reviewKind ?? "independent";
@@ -23871,7 +25097,11 @@ var CodeBatonService = class {
           reviewKind: done.task.review_kind
         };
       }
-      if (!input.issues?.length) {
+      const priorRuns = store.listRuns(existing.repo, existing.task);
+      const savedPending = !input.issues?.length ? extractPendingRejectFromRuns(priorRuns) : null;
+      const effectiveIssues = input.issues?.length ? input.issues : savedPending?.issues;
+      const effectiveEvidence = input.evidence ?? savedPending?.evidence;
+      if (!effectiveIssues?.length) {
         throw Error("\u9000\u56DE\u8FD4\u5DE5\uFF08reject\uFF09\u5FC5\u987B\u81F3\u5C11\u63D0\u4F9B\u4E00\u6761\u963B\u65AD\u95EE\u9898\uFF08issues\uFF09\u3002");
       }
       if (existing.fixes >= 2) {
@@ -23888,7 +25118,7 @@ var CodeBatonService = class {
           action: "review",
           writer: existing.writer,
           nextState: "ready",
-          patch: { fixes: nextFixes, review_kind: "pending", evidence: input.evidence ?? existing.evidence }
+          patch: { fixes: nextFixes, review_kind: "pending", evidence: effectiveEvidence ?? existing.evidence }
         });
         if (reserved2.duplicate) {
           return { status: "duplicate", task: reserved2.task.task, seq: reserved2.task.seq, state: reserved2.task.state };
@@ -23908,6 +25138,11 @@ var CodeBatonService = class {
           fixes: done.task.fixes
         };
       }
+      const rejectSandboxResolved = resolveTaskSandboxConfig(input, existing.sandbox_config, existing.worktree, worktree, this.dbPath);
+      const rejectSandboxCfg = rejectSandboxResolved.config;
+      const previousState = existing.state;
+      const previousFixes = existing.fixes;
+      const previousReviewKind = existing.review_kind;
       const reserved = store.reserveRun({
         repo: existing.repo,
         task: existing.task,
@@ -23920,37 +25155,43 @@ var CodeBatonService = class {
         patch: {
           fixes: nextFixes,
           review_kind: "pending",
-          ...input.evidence ? { evidence: input.evidence } : {}
+          ...acceptedNewDesktopTurn && latestTurnId ? { last_turn: latestTurnId, revision: rev.revision } : {},
+          ...effectiveEvidence ? { evidence: effectiveEvidence } : {},
+          ...rejectSandboxResolved.serialized !== null ? { sandbox_config: rejectSandboxResolved.serialized } : {}
         }
       });
       if (reserved.duplicate) {
         return { status: "duplicate", task: reserved.task.task, seq: reserved.task.seq, state: reserved.task.state };
       }
       const client = this.createClient();
+      let handedOff = false;
       try {
-        const result = await this.executeCodexTurn({
+        const outcome = await this.executeCodexTurn({
           store,
           client,
           task: reserved.task,
           seq: reserved.seq,
           requestId,
           action: "fix",
-          promptText: buildFixPrompt(existing.task, input.issues, input.evidence),
-          waitSeconds: input.waitSeconds ?? 120
+          promptText: buildFixPrompt(existing.task, effectiveIssues, effectiveEvidence),
+          effort: input.effort,
+          waitSeconds: input.waitSeconds ?? MAX_DISPATCH_WAIT_SECONDS,
+          idleTimeoutSeconds: input.idleTimeoutSeconds,
+          maxTurnDurationSeconds: input.maxTurnDurationSeconds,
+          sandboxConfig: rejectSandboxCfg,
+          previousState,
+          previousFixes,
+          previousReviewKind,
+          pendingIssues: effectiveIssues,
+          pendingEvidence: effectiveEvidence
         });
-        return { ...result, fixes: nextFixes };
-      } catch (err) {
-        store.finishRun({
-          repo: reserved.task.repo,
-          task: reserved.task.task,
-          seq: reserved.seq,
-          status: "unverified",
-          summary: err instanceof Error ? err.message : String(err),
-          taskPatch: { state: "paused", writer: null }
-        });
-        throw err;
+        handedOff = outcome.handedOff;
+        return {
+          ...outcome.result,
+          fixes: typeof outcome.result.fixes === "number" ? outcome.result.fixes : nextFixes
+        };
       } finally {
-        await client.close();
+        if (!handedOff) await client.close();
       }
     } finally {
       store.close();
@@ -23959,20 +25200,24 @@ var CodeBatonService = class {
 };
 
 // src/index.ts
-var server = new McpServer({ name: "codebaton", version: "0.1.0" });
+var server = new McpServer({ name: "codebaton", version: "0.1.1" });
+var servicesByDb = /* @__PURE__ */ new Map();
 function requireContext(bridgeContext) {
   if (!bridgeContext) throw Error("\u672A\u6536\u5230 PreToolUse \u4F1A\u8BDD\u4E0A\u4E0B\u6587\uFF0C\u8BF7\u68C0\u67E5\u63D2\u4EF6\u3002");
   return bridgeContext;
 }
-function createService() {
+function getService() {
   const dir = resolveDataDir();
-  return {
-    dbPath: join3(dir, "bridge.sqlite"),
-    service: new CodeBatonService({
-      dbPath: join3(dir, "bridge.sqlite"),
+  const dbPath = join4(dir, "bridge.sqlite");
+  let service = servicesByDb.get(dbPath);
+  if (!service) {
+    service = new CodeBatonService({
+      dbPath,
       createClient: () => new CodexAppServerClient(loadConfig())
-    })
-  };
+    });
+    servicesByDb.set(dbPath, service);
+  }
+  return { dbPath, service };
 }
 function jsonReply(data) {
   return { content: [{ type: "text", text: JSON.stringify(data) }] };
@@ -23980,41 +25225,28 @@ function jsonReply(data) {
 server.registerTool(
   "task_status",
   {
-    description: "\u53EA\u8BFB\u68C0\u67E5\u5F53\u524D\u5DE5\u4F5C\u533A\u5DF2\u7ED1\u5B9A\u7684\u4EFB\u52A1\u72B6\u6001\u3001\u6700\u65B0 Codex \u8F6E\u6B21\u548C\u5DE5\u4F5C\u533A\u7248\u672C\uFF1B\u8BBE includeSummary=true \u53EF\u67E5\u770B\u6700\u65B0\u8F6E\u6B21\u6458\u8981\u4E0E\u547D\u4EE4\u8BB0\u5F55\uFF0C\u672A\u7ED1\u5B9A\u65F6\u8BBE listCandidates=true \u53EF\u53EA\u8BFB\u5217\u4E3E\u672C\u76EE\u5F55\u5019\u9009 Codex \u7EBF\u7A0B\u4F9B\u7528\u6237\u786E\u8BA4\u3002bridgeContext \u7531 Antigravity Hook \u586B\u5165\u3002",
+    description: "\u53EA\u8BFB\u68C0\u67E5\u5F53\u524D\u5DE5\u4F5C\u533A\u5DF2\u7ED1\u5B9A\u7684\u4EFB\u52A1\u72B6\u6001\u3001\u6700\u65B0 Codex \u8F6E\u6B21\u3001\u539F\u7EBF\u7A0B effort\uFF08threadEffort/effectiveEffort\uFF09\u3001\u6C99\u7BB1\u80FD\u529B\u8FB9\u754C\u3001\u5B9E\u65F6\u6D3B\u8DC3\u8FDB\u5EA6\uFF08lastActivityAt/idleSeconds/latestActivity\uFF09\u4E0E\u5DE5\u4F5C\u533A\u7248\u672C\uFF08\u4E0D\u83B7\u53D6\u5199\u9501\uFF09\uFF1B\u82E5\u540E\u53F0\u8F6E\u6B21\u5DF2\u7ED3\u675F\u5C06\u81EA\u52A8\u6536\u655B running \u72B6\u6001\uFF1B\u8BBE includeSummary=true\uFF08\u53EF\u914D summaryTurns=1..10\u3001includeBrief=false\uFF09\u67E5\u770B\u6838\u5FC3\u7ED3\u8BBA\u4E0E\u547D\u4EE4\u8F93\u51FA\uFF0C\u672A\u7ED1\u5B9A\u65F6\u8BBE listCandidates=true \u5217\u4E3E\u672C\u76EE\u5F55\u5019\u9009 Codex \u7EBF\u7A0B\u3002bridgeContext \u7531 Antigravity Hook \u586B\u5165\u3002",
     inputSchema: {
       task: external_exports.string().trim().min(1),
       waitSeconds: external_exports.number().int().min(0).max(60).optional(),
       includeSummary: external_exports.boolean().optional(),
+      includeBrief: external_exports.boolean().optional(),
+      summaryTurns: external_exports.number().int().min(1).max(10).optional(),
       listCandidates: external_exports.boolean().optional(),
       bridgeContext: context.optional()
     },
     annotations: { readOnlyHint: true, destructiveHint: false }
   },
-  async ({ task, waitSeconds, includeSummary, listCandidates, bridgeContext }) => {
+  async ({ bridgeContext, ...args }) => {
     const ctx = requireContext(bridgeContext);
-    const dir = resolveDataDir();
-    const holder = { client: null };
-    try {
-      const result = await status(
-        () => {
-          if (!holder.client) holder.client = new CodexAppServerClient(loadConfig());
-          return holder.client;
-        },
-        join3(dir, "bridge.sqlite"),
-        task,
-        ctx,
-        { waitSeconds, includeSummary, listCandidates }
-      );
-      return jsonReply(result);
-    } finally {
-      if (holder.client) await holder.client.close();
-    }
+    const { service } = getService();
+    return jsonReply(await service.taskStatus(args, ctx));
   }
 );
 server.registerTool(
   "task_run",
   {
-    description: "\u7ED1\u5B9A\u6216\u7EED\u63A5\u4EFB\u52A1\uFF0C\u5411 Codex \u6D3E\u53D1\u53EA\u8BFB\u5206\u6790/\u5B9E\u73B0/\u6062\u590D\u8F6E\u6B21\uFF0C\u4F7F\u7528 action=bind \u96F6\u8F6E\u6B21\u7ED1\u5B9A\u5DF2\u6709 Codex \u7EBF\u7A0B\u8FDB\u5165\u5F85\u5BA1\uFF0C\u6216\u5728\u5355\u7AEF\u6A21\u5F0F\u4E0B\u7531 Gemini \u63A5\u7BA1\u5199\u5165\u6743\u3002bridgeContext \u7531 Hook \u586B\u5165\u3002",
+    description: "\u7ED1\u5B9A\u6216\u7EED\u63A5\u4EFB\u52A1\uFF0C\u5411 Codex \u6D3E\u53D1\u53EA\u8BFB\u5206\u6790/\u5B9E\u73B0/\u6062\u590D\u8F6E\u6B21\uFF08\u652F\u6301 extraWritablePaths \u8DE8\u76EE\u5F55/\u76F8\u90BB\u4ED3\u5199\u5165\u4E0E\u7248\u672C\u54C8\u5E0C\uFF0C\u652F\u6301 networkAccess \u653E\u884C\u6D4B\u8BD5\u7F51\u7EDC\u2014\u2014\u6CE8\u610F\u5F53\u524D Codex \u6C99\u7BB1\u4E0B networkAccess=true \u4F1A\u5F00\u653E\u5B8C\u6574\u7F51\u7EDC\u8BBF\u95EE\u4E14\u4EFB\u52A1\u5185\u6301\u7EED\u751F\u6548\uFF0C\u6D4B\u5B8C\u5EFA\u8BAE\u4F20 false \u5173\u95ED\uFF1BwaitSeconds \u4E0A\u9650 120s \u8D85\u65F6\u4E0D\u4E2D\u65AD\u540E\u53F0\u8F6E\u6B21\uFF09\uFF0C\u4F7F\u7528 action=bind \u96F6\u8F6E\u6B21\u7ED1\u5B9A\u5DF2\u6709 Codex \u7EBF\u7A0B\u8FDB\u5165\u5F85\u5BA1\uFF0C\u6216\u5355\u7AEF\u63A5\u7BA1\u5199\u5165\u6743\u3002bridgeContext \u7531 Hook \u586B\u5165\u3002",
     inputSchema: {
       task: external_exports.string().trim().min(1).optional(),
       title: external_exports.string().trim().min(1).optional(),
@@ -24027,25 +25259,29 @@ server.registerTool(
       expectedSeq: external_exports.number().int().min(0).optional(),
       requestId: external_exports.string().trim().min(1).optional(),
       worktree: external_exports.string().startsWith("/").optional(),
+      extraWritablePaths: external_exports.array(external_exports.string().startsWith("/")).optional().describe("\u4EFB\u52A1\u7EA7\u9644\u52A0\u53EF\u5199\u76EE\u5F55\uFF08\u7EDD\u5BF9\u8DEF\u5F84\uFF0C\u7981\u6B62\u654F\u611F\u7CFB\u7EDF/\u51ED\u636E/\u72B6\u6001\u5E93\u76EE\u5F55\uFF09\uFF0C\u4E00\u5E76\u7EB3\u5165 Codex \u6C99\u7BB1\u53EF\u5199\u6839\u76EE\u5F55\u4E0E revision \u6458\u8981\u8BA1\u7B97\u3002"),
+      networkAccess: external_exports.boolean().optional().describe("\u662F\u5426\u5F00\u542F Codex workspaceWrite \u7F51\u7EDC\u8BBF\u95EE\uFF08\u9ED8\u8BA4 false\uFF09\u3002\u6CE8\u610F\uFF1A\u5F53\u524D Codex \u6C99\u7BB1\u4E0B true \u4F1A\u5F00\u653E\u5B8C\u6574\u51FA\u7F51\u80FD\u529B\uFF08\u975E\u4EC5 127.0.0.1 \u56DE\u73AF\uFF09\u4E14\u5728\u4EFB\u52A1\u5185\u6301\u7EED\u751F\u6548\uFF0C\u672C\u5730\u7F51\u7EDC\u5355\u6D4B\u5B8C\u6210\u540E\u5EFA\u8BAE\u663E\u5F0F\u4F20 false \u5173\u95ED\u3002"),
       projectId: external_exports.string().uuid().optional(),
       bindThreadId: external_exports.string().uuid().optional(),
       ackTurnId: external_exports.string().uuid().optional(),
-      effort: external_exports.string().trim().min(1).optional(),
-      waitSeconds: external_exports.number().int().min(0).max(600).optional(),
+      effort: external_exports.string().trim().min(1).optional().describe('\u63A8\u7406\u5F3A\u5EA6\u8986\u76D6\u503C\uFF1B\u7701\u7565\u6216\u4F20 "inherit" \u65F6\u9ED8\u8BA4\u590D\u7528\u539F Codex \u7EBF\u7A0B\u65E2\u6709 reasoningEffort\uFF0C\u4EC5\u5728\u786E\u9700\u5347\u964D\u6863\u65F6\u4F20\u5177\u4F53\u503C\uFF08\u6B63\u5E38\u65E0\u9700\u4E3A\u8D76\u8D85\u65F6\u800C\u964D\u6863\uFF09\u3002'),
+      waitSeconds: external_exports.number().int().min(0).max(120).optional().describe("\u5355\u6B21\u5206\u6BB5\u7B49\u5F85\u79D2\u6570\uFF08\u4E0A\u9650 120s\uFF0C\u907F\u5F00 MCP \u8D85\u65F6\uFF09\uFF1B\u5230\u671F\u7EDD\u4E0D\u4E2D\u65AD\u540E\u53F0 Codex \u8F6E\u6B21\uFF0C\u53EF\u7528 task_status \u7EE7\u7EED\u7B49\u5F85\u3002"),
+      idleTimeoutSeconds: external_exports.number().int().min(30).max(1800).optional().describe("\u540E\u53F0\u8FDB\u5EA6\u770B\u95E8\u72D7\u7A7A\u95F2\u8D85\u65F6\u79D2\u6570\uFF08\u9ED8\u8BA4 240s\uFF09\uFF1B\u6301\u7EED\u6536\u5230 Codex \u8FDB\u5EA6\u4E8B\u4EF6\u4F1A\u81EA\u52A8\u7EED\u671F\uFF0C\u4EC5\u8FDE\u7EED\u65E0\u8FDB\u5EA6\u8D85\u9608\u503C\u624D\u4E2D\u65AD\u3002"),
+      maxTurnDurationSeconds: external_exports.number().int().min(60).max(7200).optional().describe("\u5355\u8F6E\u540E\u53F0\u6267\u884C\u603B\u65F6\u957F\u5B89\u5168\u515C\u5E95\u4E0A\u9650\uFF08\u9ED8\u8BA4 1800s\uFF09\u3002"),
       bridgeContext: context.optional()
     },
     annotations: { readOnlyHint: false, destructiveHint: false }
   },
   async ({ bridgeContext, ...args }) => {
     const ctx = requireContext(bridgeContext);
-    const { service } = createService();
+    const { service } = getService();
     return jsonReply(await service.taskRun(args, ctx));
   }
 );
 server.registerTool(
   "task_pause",
   {
-    description: "\u5148\u7981\u6B62\u65B0\u6D3E\u53D1\u518D\u4E2D\u65AD\u6307\u5B9A Codex \u8F6E\u6B21\u5E76\u786E\u8BA4\u505C\u6B62\uFF0C\u4FDD\u7559\u672A\u63D0\u4EA4\u6539\u52A8\uFF0C\u7528\u4E8E\u4EBA\u5DE5\u63A5\u7BA1\u6216\u5207\u6362\u5355\u7AEF\u6A21\u5F0F\u3002bridgeContext \u7531 Hook \u586B\u5165\u3002",
+    description: "\u5148\u7981\u6B62\u65B0\u6D3E\u53D1\u518D\u4E2D\u65AD\u6307\u5B9A Codex \u8F6E\u6B21\u5E76\u786E\u8BA4\u505C\u6B62\uFF08\u82E5\u8F6E\u6B21\u5DF2\u7ED3\u675F\u5219\u5E42\u7B49\u6210\u529F\u5E76\u6E05\u7406\u5F85\u5904\u7406\u8BB0\u5F55\uFF09\uFF0C\u4FDD\u7559\u672A\u63D0\u4EA4\u6539\u52A8\uFF0C\u7528\u4E8E\u4EBA\u5DE5\u63A5\u7BA1\u6216\u5207\u6362\u5355\u7AEF\u6A21\u5F0F\u3002bridgeContext \u7531 Hook \u586B\u5165\u3002",
     inputSchema: {
       task: external_exports.string().trim().min(1),
       expectedSeq: external_exports.number().int().min(0),
@@ -24059,7 +25295,7 @@ server.registerTool(
   },
   async ({ bridgeContext, ...args }) => {
     const ctx = requireContext(bridgeContext);
-    const { service } = createService();
+    const { service } = getService();
     return jsonReply(await service.taskPause(args, ctx));
   }
 );
@@ -24073,7 +25309,7 @@ var issueSchema = external_exports.object({
 server.registerTool(
   "task_review",
   {
-    description: "\u6309\u5F53\u524D\u4EE3\u7801\u7248\u672C\u6458\u8981\u548C\u6700\u65B0\u8F6E\u6B21\u63D0\u4EA4 Review \u7ED3\u8BBA\uFF08pass/reject/unverified/close\uFF09\u3002\u9000\u56DE\u65F6\u68C0\u67E5\u8FD4\u5DE5\u4E0A\u9650\u5E76\u5728\u539F\u7EBF\u7A0B\u6D3E\u53D1\u4FEE\u590D\u3002bridgeContext \u7531 Hook \u586B\u5165\u3002",
+    description: "\u6309\u5F53\u524D\u4EE3\u7801\u7248\u672C\u6458\u8981\u548C\u6700\u65B0\u8F6E\u6B21\u63D0\u4EA4 Review \u7ED3\u8BBA\uFF08pass/reject/unverified/close\uFF09\u3002\u9000\u56DE\u65F6\u68C0\u67E5\u8FD4\u5DE5\u4E0A\u9650\u5E76\u5728\u539F\u7EBF\u7A0B\u6D3E\u53D1\u4FEE\u590D\uFF1B\u82E5\u9047\u5199\u9501\u51B2\u7A81\u5C06\u56DE\u6EDA\u8FD4\u5DE5\u8BA1\u6570\u5E76\u4FDD\u7559 issues \u4F9B\u91CA\u653E\u9501\u540E\u4E00\u952E\u91CD\u8BD5\u3002bridgeContext \u7531 Hook \u586B\u5165\u3002",
     inputSchema: {
       task: external_exports.string().trim().min(1),
       expectedSeq: external_exports.number().int().min(0),
@@ -24086,15 +25322,25 @@ server.registerTool(
       archiveThread: external_exports.boolean().optional(),
       requestId: external_exports.string().trim().min(1).optional(),
       worktree: external_exports.string().startsWith("/").optional(),
-      waitSeconds: external_exports.number().int().min(0).max(600).optional(),
+      extraWritablePaths: external_exports.array(external_exports.string().startsWith("/")).optional().describe("\u9000\u56DE\u8FD4\u5DE5\u65F6\u8865\u5145/\u66F4\u65B0\u4EFB\u52A1\u7EA7\u9644\u52A0\u53EF\u5199\u76EE\u5F55\uFF08\u5982\u901A\u8FC7 action=bind \u7ED1\u5B9A\u7684\u8DE8\u76EE\u5F55\u4EFB\u52A1\uFF09\u3002"),
+      networkAccess: external_exports.boolean().optional().describe("\u9000\u56DE\u8FD4\u5DE5\u65F6\u5F00\u542F/\u5173\u95ED Codex \u7F51\u7EDC\u8BBF\u95EE\uFF08true \u4F1A\u5F00\u653E\u5B8C\u6574\u7F51\u7EDC\u4E14\u4EFB\u52A1\u5185\u6301\u7EED\u751F\u6548\uFF0C\u9ED8\u8BA4\u6CBF\u7528\u4EFB\u52A1\u65E2\u6709\u8BBE\u7F6E\uFF09\u3002"),
+      effort: external_exports.string().trim().min(1).optional().describe('\u8FD4\u5DE5\u8F6E\u6B21\u63A8\u7406\u5F3A\u5EA6\u8986\u76D6\u503C\uFF1B\u7701\u7565\u6216\u4F20 "inherit" \u65F6\u590D\u7528\u539F Codex \u7EBF\u7A0B\u65E2\u6709 reasoningEffort\u3002'),
+      waitSeconds: external_exports.number().int().min(0).max(120).optional().describe("\u5355\u6B21\u5206\u6BB5\u7B49\u5F85\u79D2\u6570\uFF08\u4E0A\u9650 120s\uFF09\uFF1B\u5230\u671F\u4E0D\u4E2D\u65AD\u540E\u53F0 Codex \u8F6E\u6B21\u3002"),
+      idleTimeoutSeconds: external_exports.number().int().min(30).max(1800).optional(),
+      maxTurnDurationSeconds: external_exports.number().int().min(60).max(7200).optional(),
       bridgeContext: context.optional()
     },
     annotations: { readOnlyHint: false, destructiveHint: false }
   },
   async ({ bridgeContext, ...args }) => {
     const ctx = requireContext(bridgeContext);
-    const { service } = createService();
+    const { service } = getService();
     return jsonReply(await service.taskReview(args, ctx));
   }
 );
+var shutdownAll = () => {
+  void Promise.all([...servicesByDb.values()].map((s) => s.shutdown())).finally(() => process.exit(0));
+};
+process.once("SIGINT", shutdownAll);
+process.once("SIGTERM", shutdownAll);
 await server.connect(new StdioServerTransport());
