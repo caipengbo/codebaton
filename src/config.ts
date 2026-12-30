@@ -32,7 +32,7 @@ export function loadConfig() {
     "/Applications/" + name + ".app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex");
   return {
     codexBin: process.env.AGY_CODEX_BIN?.trim() || paths.find(p => existsSync(p)) || "codex",
-    clientName: "codebaton", clientTitle: "CodeBaton", clientVersion: "0.1.1",
+    clientName: "codebaton", clientTitle: "CodeBaton", clientVersion: "0.2.0",
     idleTtlMs: 30_000, rpcTimeoutMs: 20_000,
   };
 }

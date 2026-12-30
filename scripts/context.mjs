@@ -5,6 +5,7 @@ const TOOLS = new Set([
   'mcp_codebaton_rpc_task_run',
   'mcp_codebaton_rpc_task_pause',
   'mcp_codebaton_rpc_task_review',
+  'mcp_codebaton_rpc_open_codex_panel',
 ]);
 let response;
 try {

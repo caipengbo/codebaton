@@ -168,6 +168,9 @@ export interface CodexThreadItem {
   type: string;
   id: string;
   text?: string;
+  summary?: string[];
+  server?: string;
+  tool?: string;
   questions?: AsyncUserInputQuestion[] | null;
   phase?: string | null;
   command?: string;

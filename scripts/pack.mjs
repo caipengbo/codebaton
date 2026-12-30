@@ -22,6 +22,7 @@ const RUNTIME_FILES = [
   "LICENSE",
   "THIRD-PARTY-NOTICES.txt",
   "assets/logo.svg",
+  "assets/codex-panel.html",
   "rules/AGENTS.md",
   "scripts/context.mjs",
   "scripts/codebaton.mjs",

@@ -4,7 +4,8 @@ import { z } from "zod";
 import type { CodexClient } from "./codex/app-server-client.js";
 import type { CodexTurn } from "./codex/protocol.js";
 import { computeRevision, inspectWorkspace } from "./git.js";
-import { readTasksReadOnly } from "./store.js";
+import { normalizeEpochMs } from "./panel-format.js";
+import { listAllTasksReadOnly, readTasksReadOnly } from "./store.js";
 
 export const context = z.object({
   conversationId: z.string().uuid(),
@@ -181,6 +182,162 @@ export function summarizeTurn(turn: CodexTurn) {
   };
 }
 
+export interface PanelCommandEntry {
+  id: string;
+  command: string;
+  cwd: string | null;
+  status: string;
+  exitCode: number | null;
+  durationMs: number | null;
+  outputTail: string | null;
+  outputTruncated: boolean;
+}
+
+export interface PanelFileChangeEntry {
+  path: string;
+  kind: string | null;
+  diffPreview: string | null;
+}
+
+export interface PanelToolCallEntry {
+  id: string;
+  name: string;
+  status: string;
+}
+
+export interface PanelTurnSummary {
+  turnId: string;
+  status: string;
+  startedAt: number | null;
+  completedAt: number | null;
+  durationMs: number | null;
+  userPrompt: string | null;
+  agentSummary: string;
+  reasoningSummary: string | null;
+  commands: PanelCommandEntry[];
+  fileChanges: PanelFileChangeEntry[];
+  changedFiles: string[];
+  toolCalls: PanelToolCallEntry[];
+  failedCommandCount: number;
+  error: string | null;
+}
+
+export function summarizeTurnForPanel(turn: CodexTurn): PanelTurnSummary {
+  const items = turn.items ?? [];
+  const userPromptRaw = items
+    .filter((i) => i.type === "userMessage")
+    .map((i) => i.text ?? i.content?.map((c) => c.text ?? "").join("") ?? "")
+    .filter(Boolean)
+    .join("\n")
+    .trim();
+  const userPrompt = userPromptRaw ? userPromptRaw.slice(0, 600) : null;
+
+  const agentSummaryRaw = items
+    .filter((i) => i.type === "agentMessage")
+    .map((i) => i.text ?? i.content?.map((c) => c.text ?? "").join("") ?? "")
+    .filter(Boolean)
+    .join("\n")
+    .trim();
+  const agentSummary = truncatePreservingTail(agentSummaryRaw, 8000, 2500);
+
+  const reasoningRaw = items
+    .filter((i) => i.type === "reasoning")
+    .map((i) => {
+      if (Array.isArray(i.summary) && i.summary.length) return i.summary.join("\n");
+      return i.text ?? "";
+    })
+    .filter(Boolean)
+    .join("\n")
+    .trim();
+  const reasoningSummary = reasoningRaw ? truncatePreservingTail(reasoningRaw, 1800, 600) : null;
+
+  const commands: PanelCommandEntry[] = items
+    .filter((i) => i.type === "commandExecution")
+    .slice(0, 30)
+    .map((i) => {
+      const rawOut = typeof i.aggregatedOutput === "string" ? i.aggregatedOutput.trim() : "";
+      const outputTruncated = rawOut.length > 2000;
+      const outputTail = rawOut ? (outputTruncated ? `…${rawOut.slice(-2000)}` : rawOut) : null;
+      return {
+        id: i.id,
+        command: (i.command ?? "").slice(0, 400),
+        cwd: i.cwd ?? null,
+        status: i.status ?? "unknown",
+        exitCode: typeof i.exitCode === "number" ? i.exitCode : null,
+        durationMs: typeof i.durationMs === "number" ? i.durationMs : null,
+        outputTail,
+        outputTruncated,
+      };
+    });
+
+  const failedCommandCount = commands.filter(
+    (c) => (c.exitCode !== null && c.exitCode !== 0) || c.status === "failed" || c.status === "declined",
+  ).length;
+
+  const fileChanges: PanelFileChangeEntry[] = [];
+  const changedFileSet = new Set<string>();
+  for (const item of items) {
+    if (item.type === "fileChange" && Array.isArray(item.changes)) {
+      for (const ch of item.changes) {
+        if (!ch.path) continue;
+        changedFileSet.add(ch.path);
+        if (fileChanges.length < 40) {
+          const rawDiff = typeof ch.diff === "string" && ch.diff.trim() ? ch.diff.trim() : null;
+          fileChanges.push({
+            path: ch.path,
+            kind: ch.kind ?? null,
+            diffPreview: rawDiff ? (rawDiff.length > 2400 ? `${rawDiff.slice(0, 2400)}\n…[已截断]` : rawDiff) : null,
+          });
+        }
+      }
+    }
+  }
+
+  const toolCalls: PanelToolCallEntry[] = items
+    .filter((i) => i.type === "mcpToolCall" || i.type === "webSearch" || i.type === "collabToolCall")
+    .slice(0, 20)
+    .map((i) => ({
+      id: i.id,
+      name: i.tool ? (i.server ? `${i.server}/${i.tool}` : i.tool) : i.type,
+      status: i.status ?? "unknown",
+    }));
+
+  const extractUuidV7Ms = (id: string): number | null => {
+    const m = /^([0-9a-f]{8})-([0-9a-f]{4})-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.exec(id);
+    if (!m) return null;
+    const ms = Number.parseInt(`${m[1]}${m[2]}`, 16);
+    return Number.isFinite(ms) && ms >= 1577836800000 && ms <= 4102444800000 ? ms : null;
+  };
+  const itemStarts = items.map((i) => normalizeEpochMs(i.startedAtMs)).filter((n): n is number => n !== null);
+  const itemEnds = items.map((i) => normalizeEpochMs(i.completedAtMs)).filter((n): n is number => n !== null);
+  const startedAt =
+    normalizeEpochMs(turn.startedAt) ??
+    (itemStarts.length ? Math.min(...itemStarts) : null) ??
+    extractUuidV7Ms(turn.id);
+  const completedAt = normalizeEpochMs(turn.completedAt) ?? (itemEnds.length ? Math.max(...itemEnds) : null);
+  const durationMs =
+    typeof turn.durationMs === "number"
+      ? turn.durationMs
+      : (startedAt !== null && completedAt !== null && completedAt >= startedAt ? completedAt - startedAt : null);
+
+  return {
+    turnId: turn.id,
+    status: turn.status ?? "unknown",
+    startedAt,
+    completedAt,
+    durationMs,
+    userPrompt,
+    agentSummary,
+    reasoningSummary,
+    commands,
+    fileChanges,
+    changedFiles: [...changedFileSet].slice(0, 100),
+    toolCalls,
+    failedCommandCount,
+    error: turn.error?.message ?? null,
+  };
+}
+
 export async function readCodexThreadProgress(
   client: Reader,
   params: {
@@ -262,26 +419,38 @@ export async function status(
     if (!options.listCandidates) return unbound;
     const client = typeof reader === "function" ? reader() : reader;
     if (!client.threadList) throw Error("当前客户端不支持列举候选 Codex 线程。");
-    const listed = await client.threadList({ archived: false, limit: 50 });
+    const listed = await client.threadList({ archived: false, limit: 100 });
+    const boundByThread = new Map(
+      listAllTasksReadOnly(dbPath)
+        .filter((r) => Boolean(r.thread_id))
+        .map((r) => [r.thread_id!, { task: r.task, state: r.state }]),
+    );
     const candidates = (listed.data ?? [])
       .filter((t) => !t.archived && !t.ephemeral && sameCanonicalPath(t.cwd, roots))
-      .slice(0, 10)
-      .map((t) => ({
-        threadId: t.id,
-        name: t.name ?? null,
-        cwd: t.cwd ?? null,
-        projectId: t.projectId ?? null,
-        reasoningEffort: t.reasoningEffort ?? null,
-        updatedAt: t.updatedAt ?? null,
-        threadUrl: `codex://threads/${t.id}`,
-      }));
+      .slice(0, 20)
+      .map((t) => {
+        const bound = boundByThread.get(t.id);
+        return {
+          threadId: t.id,
+          name: t.name ?? null,
+          cwd: t.cwd ?? null,
+          projectId: t.projectId ?? null,
+          reasoningEffort: t.reasoningEffort ?? null,
+          updatedAt: normalizeEpochMs(t.updatedAt),
+          threadUrl: `codex://threads/${t.id}`,
+          boundTask: bound?.task ?? null,
+          boundState: bound?.state ?? null,
+        };
+      });
     return { ...unbound, candidates };
   }
   if (matches.length !== 1) throw Error("同一任务号命中了多个工作目录，请缩小工作区。");
 
   const row = matches[0]!;
   if (row.gemini_id && row.gemini_id !== conversationId) {
-    throw Error("此任务已绑定其他 Gemini 会话。");
+    throw Error(
+      `此任务已绑定其他 Gemini 会话（state=${row.state}, seq=${row.seq}）。若需在当前新对话接手此任务，请调用 task_run(task="${row.task}", action="claim") 换绑到当前会话。`,
+    );
   }
 
   const sandboxCfg = parseSandboxConfig(row.sandbox_config);

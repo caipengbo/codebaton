@@ -5,23 +5,35 @@ import { dirname, isAbsolute, join, relative } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { CodexClient } from "./codex/app-server-client.js";
 import type { CodexThread, CodexTurn, Project, SandboxPolicy } from "./codex/protocol.js";
-import { computeRevision, inspectWorkspace } from "./git.js";
+import {
+  collectWorkspaceDiffSummary,
+  computeRevision,
+  inspectWorkspace,
+  readFullFileDiff,
+  type WorkspaceDiffSummary,
+} from "./git.js";
 import {
   context,
   describeSandboxCapabilities,
   expandLookupRoots,
   parseSandboxConfig,
   status,
+  summarizeTurnForPanel,
   truncatePreservingTail,
+  type PanelTurnSummary,
   type SandboxCapabilities,
   type StatusOptions,
   type TaskSandboxConfig,
 } from "./status.js";
 import {
+  listAllTasksReadOnly,
+  listRunsReadOnly,
+  MAX_FIX_ROUNDS,
   readLatestRunReadOnly,
   readTasksReadOnly,
   TaskStore,
   type ReviewKind,
+  type RunActor,
   type RunRecord,
   type TaskRecord,
   type TaskState,
@@ -55,6 +67,117 @@ export interface TurnActivitySnapshot {
   latestActivity: string;
 }
 
+export interface LivePlanState {
+  explanation: string | null;
+  steps: Array<{ step: string; status: string }>;
+}
+
+export interface TokenUsageBreakdown {
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  reasoningOutputTokens: number;
+  totalTokens: number;
+}
+
+export interface LiveTokenUsage {
+  modelContextWindow: number | null;
+  turn: TokenUsageBreakdown | null;
+  last: TokenUsageBreakdown | null;
+  total: TokenUsageBreakdown | null;
+}
+
+export interface LiveEventEntry {
+  at: string;
+  kind: "plan" | "command" | "file" | "tool" | "reasoning" | "agent" | "status";
+  text: string;
+}
+
+export interface LiveTelemetrySnapshot extends TurnActivitySnapshot {
+  turnId: string;
+  action: "analyze" | "implement" | "resume" | "fix";
+  plan: LivePlanState | null;
+  tokenUsage: LiveTokenUsage | null;
+  reasoningTail: string;
+  agentTextTail: string;
+  commandOutputTail: string;
+  liveDiff: string;
+  liveDiffTruncated: boolean;
+  events: LiveEventEntry[];
+}
+
+export interface RetainedTurnTelemetry {
+  turnId: string;
+  plan: LivePlanState | null;
+  tokenUsage: LiveTokenUsage | null;
+  events: LiveEventEntry[];
+}
+
+export interface PanelTaskItem {
+  repo: string;
+  task: string;
+  title: string;
+  worktree: string;
+  branch: string;
+  state: TaskState;
+  writer: TaskRecord["writer"];
+  seq: number;
+  fixes: number;
+  reviewKind: ReviewKind;
+  threadId: string | null;
+  lastTurn: string | null;
+  isLiveHosted: boolean;
+  isCurrentConversation: boolean;
+  isCurrentWorkspace: boolean;
+  lastRunStatus: RunRecord["status"] | null;
+  lastRunAction: RunRecord["action"] | null;
+  lastRunSummary: string | null;
+  sandbox: SandboxCapabilities;
+}
+
+export interface PanelDetailInput {
+  repo?: string;
+  task?: string;
+  turns?: number;
+  includeDiff?: boolean;
+  compactForModel?: boolean;
+  lightweight?: boolean;
+}
+
+export interface PanelPauseInput {
+  repo: string;
+  task: string;
+  expectedSeq: number;
+  reason?: string;
+  requestId?: string;
+}
+
+export interface PanelSteerInput {
+  repo: string;
+  task: string;
+  text: string;
+}
+
+export interface PanelCloseInput {
+  repo: string;
+  task: string;
+  expectedSeq: number;
+  archiveThread?: boolean;
+  evidence?: string;
+  requestId?: string;
+}
+
+export interface PanelReconcileInput {
+  repo: string;
+  task: string;
+}
+
+export interface PanelFileDiffInput {
+  repo: string;
+  task: string;
+  absPath: string;
+}
+
 interface ActiveTurnSession {
   client: CodexClient;
   threadId: string;
@@ -66,7 +189,25 @@ interface ActiveTurnSession {
   done: Promise<Record<string, unknown>>;
   isSettled: () => boolean;
   getActivitySnapshot: () => TurnActivitySnapshot;
+  getLiveTelemetry: () => LiveTelemetrySnapshot;
+  steer: (text: string) => Promise<{ turnId: string }>;
   interrupt: () => Promise<{ confirmedStopped: boolean; latestTurnId: string | null }>;
+}
+
+interface CachedPanelSnapshot {
+  cachedAtMs: number;
+  turns: PanelTurnSummary[];
+  workspaceDiff: WorkspaceDiffSummary | null;
+  threadEffort: string | null;
+  effectiveEffort: string | null;
+  lastTurn: string | null;
+  turnStatus: string | null;
+  changedSinceCheckpoint: boolean;
+  needsReconcile: boolean;
+  currentRevision: string | null;
+  revisionChanged: boolean;
+  revisionError: string | null;
+  codexReadError: string | null;
 }
 
 export interface TaskStatusInput extends StatusOptions {
@@ -89,7 +230,7 @@ export interface ReviewIssue {
 export interface TaskRunInput {
   task?: string;
   title?: string;
-  action: "analyze" | "implement" | "resume" | "takeover" | "bind";
+  action: "analyze" | "implement" | "resume" | "takeover" | "bind" | "claim" | "reopen" | "steer";
   goal?: string;
   scope?: string[];
   constraints?: string[];
@@ -101,7 +242,9 @@ export interface TaskRunInput {
   projectId?: string;
   bindThreadId?: string;
   ackTurnId?: string;
+  model?: string;
   effort?: string;
+  unarchiveThread?: boolean;
   waitSeconds?: number;
   idleTimeoutSeconds?: number;
   maxTurnDurationSeconds?: number;
@@ -132,6 +275,7 @@ export interface TaskReviewInput {
   worktree?: string;
   extraWritablePaths?: string[];
   networkAccess?: boolean;
+  model?: string;
   effort?: string;
   waitSeconds?: number;
   idleTimeoutSeconds?: number;
@@ -484,6 +628,13 @@ function normalizeEffortOverride(effort?: string): string | undefined {
   return trimmed;
 }
 
+function normalizeModelOverride(model?: string): string | undefined {
+  if (!model) return undefined;
+  const trimmed = model.trim();
+  if (!trimmed || trimmed.toLowerCase() === "inherit") return undefined;
+  return trimmed;
+}
+
 function parseEnvSeconds(name: string, fallback: number, min: number, max: number): number {
   const raw = process.env[name]?.trim();
   if (!raw) return fallback;
@@ -547,6 +698,89 @@ function describeProgressNotification(
   return { label: method };
 }
 
+function appendBoundedTail(prev: string, delta: string, maxChars: number): string {
+  if (!delta) return prev;
+  const combined = prev + delta;
+  if (combined.length <= maxChars) return combined;
+  return combined.slice(-maxChars);
+}
+
+function parseTokenBreakdown(raw: unknown): TokenUsageBreakdown | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  return {
+    inputTokens: Number(r.inputTokens) || 0,
+    cachedInputTokens: Number(r.cachedInputTokens) || 0,
+    outputTokens: Number(r.outputTokens) || 0,
+    reasoningOutputTokens: Number(r.reasoningOutputTokens) || 0,
+    totalTokens: Number(r.totalTokens) || 0,
+  };
+}
+
+function subtractTokenBreakdown(a: TokenUsageBreakdown, b: TokenUsageBreakdown): TokenUsageBreakdown {
+  return {
+    inputTokens: Math.max(0, a.inputTokens - b.inputTokens),
+    cachedInputTokens: Math.max(0, a.cachedInputTokens - b.cachedInputTokens),
+    outputTokens: Math.max(0, a.outputTokens - b.outputTokens),
+    reasoningOutputTokens: Math.max(0, a.reasoningOutputTokens - b.reasoningOutputTokens),
+    totalTokens: Math.max(0, a.totalTokens - b.totalTokens),
+  };
+}
+
+function addTokenBreakdown(a: TokenUsageBreakdown | null, b: TokenUsageBreakdown): TokenUsageBreakdown {
+  if (!a) return { ...b };
+  return {
+    inputTokens: a.inputTokens + b.inputTokens,
+    cachedInputTokens: a.cachedInputTokens + b.cachedInputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    reasoningOutputTokens: a.reasoningOutputTokens + b.reasoningOutputTokens,
+    totalTokens: a.totalTokens + b.totalTokens,
+  };
+}
+
+function parsePersistedTokenUsage(raw: string | null | undefined): LiveTokenUsage | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") return null;
+    const turn = parseTokenBreakdown(parsed.turn);
+    const last = parseTokenBreakdown(parsed.last);
+    const total = parseTokenBreakdown(parsed.total);
+    if (!turn && !last && !total) return null;
+    return {
+      modelContextWindow: typeof parsed.modelContextWindow === "number" ? parsed.modelContextWindow : null,
+      turn,
+      last,
+      total,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function parseBriefSafe(raw: string | null): Record<string, unknown> | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : { summary: raw };
+  } catch {
+    return { summary: raw };
+  }
+}
+
+const UUID_V7_RE = /^([0-9a-f]{8})-([0-9a-f]{4})-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const MIN_REASONABLE_EPOCH_MS = Date.UTC(2020, 0, 1);
+const MAX_REASONABLE_EPOCH_MS = Date.UTC(2100, 0, 1);
+
+function extractUuidV7TimestampIso(uuid: string | null | undefined): string | null {
+  if (!uuid) return null;
+  const m = UUID_V7_RE.exec(uuid);
+  if (!m) return null;
+  const ms = Number.parseInt(`${m[1]}${m[2]}`, 16);
+  if (!Number.isFinite(ms) || ms < MIN_REASONABLE_EPOCH_MS || ms > MAX_REASONABLE_EPOCH_MS) return null;
+  return new Date(ms).toISOString();
+}
+
 export class CodeBatonService {
   private readonly dbPath: string;
   private readonly createClient: () => CodexClient;
@@ -556,6 +790,8 @@ export class CodeBatonService {
   private readonly defaultMaxTurnDurationMs: number;
   private readonly interruptTimeoutMs: number;
   private readonly activeTurns = new Map<string, ActiveTurnSession>();
+  private readonly recentTelemetry = new Map<string, RetainedTurnTelemetry>();
+  private readonly panelSnapshotCache = new Map<string, CachedPanelSnapshot>();
 
   constructor(options: ServiceOptions) {
     this.dbPath = options.dbPath;
@@ -638,7 +874,7 @@ export class CodeBatonService {
 
     const row = matches[0]!;
     if (row.gemini_id && row.gemini_id !== ctx.conversationId) {
-      throw Error("此任务已绑定其他 Gemini 会话。");
+      throw Error(`此任务已绑定其他 Gemini 会话；若要在当前对话接管此任务，请调用 task_run(task="${row.task}", action="claim") 换绑到当前会话。`);
     }
 
     const key = this.taskKey(row.repo, row.task);
@@ -720,94 +956,12 @@ export class CodeBatonService {
         try {
           const cur = store.getTask(row.repo, row.task);
           if (cur && cur.state === "running" && cur.seq === row.seq) {
-            const latestRun = store.listRuns(cur.repo, cur.task).at(-1);
-            const sandboxCfg = parseSandboxConfig(cur.sandbox_config);
-            const rev = computeRevision(cur.worktree, cur.base_sha, sandboxCfg.extraWritablePaths);
-            const revHash = rev.ok ? rev.revision : null;
-
-            // P0-1: Only promote to review/ready when we can prove `lastTurn` actually belongs to `latestRun`!
-            const runTurnMatches = Boolean(latestRun?.turn_id && lastTurn && latestRun.turn_id === lastTurn);
-            if (!runTurnMatches) {
-              const neverStarted = !latestRun?.turn_id && (!lastTurn || lastTurn === cur.last_turn);
-              const rollbackFixes =
-                neverStarted && latestRun?.action === "fix" && cur.fixes > 0 ? cur.fixes - 1 : cur.fixes;
-              const diagSummary = neverStarted
-                ? "上次派发在 turn/start 完成前异常中断（未在 Codex 启动新轮次），已安全收敛为 paused 并恢复状态。"
-                : `检测到上次运行记录（turn_id=${latestRun?.turn_id ?? "null"}）与 Codex 最新轮次（${lastTurn ?? "null"}）不一致，已保守收敛为 unverified/paused 供人工核查。`;
-              store.finishRun({
-                repo: cur.repo,
-                task: cur.task,
-                seq: cur.seq,
-                status: "unverified",
-                turnId: latestRun?.turn_id ?? null,
-                summary: diagSummary,
-                taskPatch: {
-                  state: "paused",
-                  writer: null,
-                  fixes: rollbackFixes,
-                  revision: revHash,
-                },
-              });
-              return {
-                ...res,
-                state: "paused",
-                writer: null,
-                fixes: rollbackFixes,
-                revision: revHash,
-                currentRevision: revHash,
-                revisionChanged: false,
-                reconciled: true,
-                lastRunStatus: "unverified",
-                lastRunAction: latestRun?.action ?? null,
-                lastRunSummary: diagSummary,
-                nextAction: neverStarted
-                  ? `上次派发未真正启动已收敛为 paused（seq=${cur.seq}）；请用 expectedSeq=${cur.seq} 调用 task_pause 清理 unverified 记录后重新派发。`
-                  : `检测到轮次不匹配（Codex 最新为 ${lastTurn ?? "无"}）；请核对轮次内容后用 expectedSeq=${cur.seq} 调用 task_pause 清理再续派。`,
-              };
-            }
-
-            const isAnalyze = latestRun?.action === "analyze";
-            const runStatus =
-              turnStatus === "completed" ? "completed" : turnStatus === "interrupted" ? "interrupted" : "failed";
-            const nextState: TaskState =
-              turnStatus === "completed" ? (isAnalyze ? "ready" : "review") : "paused";
-            const summaryText =
-              (res.lastTurnSummary as { agentSummary?: string } | undefined)?.agentSummary ||
-              `自动收敛已结束轮次（${turnStatus}）`;
-            store.finishRun({
-              repo: cur.repo,
-              task: cur.task,
-              seq: cur.seq,
-              status: runStatus,
-              turnId: lastTurn,
-              summary: summaryText.slice(0, 2000),
-              taskPatch: {
-                state: nextState,
-                writer: null,
-                ...(lastTurn ? { last_turn: lastTurn } : {}),
-                revision: revHash,
-                ...(nextState === "review" ? { review_kind: "pending" as ReviewKind } : {}),
-              },
-            });
-            const nextAction =
-              nextState === "review"
-                ? `轮次已完成并自动收敛为 review（seq=${cur.seq}）；可审查真实 git diff 后提交 task_review。`
-                : nextState === "ready"
-                  ? `只读分析已完成并自动收敛为 ready（seq=${cur.seq}）；可继续派发 task_run。`
-                  : `轮次已停止（${turnStatus}）并自动收敛为 paused（seq=${cur.seq}）；可直接用 expectedSeq=${cur.seq} 调用 task_run(action="resume") 续派。`;
+            const agentSummary = (res.lastTurnSummary as { agentSummary?: string } | undefined)?.agentSummary;
+            const reconciled = this.reconcileDetachedRunningTask(store, cur, lastTurn, turnStatus, agentSummary);
+            this.panelSnapshotCache.delete(key);
             return {
               ...res,
-              state: nextState,
-              writer: null,
-              revision: revHash,
-              currentRevision: revHash,
-              revisionChanged: false,
-              changedSinceCheckpoint: false,
-              reconciled: true,
-              ...(runStatus !== "completed"
-                ? { lastRunStatus: runStatus, lastRunAction: latestRun?.action ?? null, lastRunSummary: summaryText.slice(0, 2000) }
-                : {}),
-              nextAction,
+              ...reconciled,
             };
           }
         } finally {
@@ -818,6 +972,100 @@ export class CodeBatonService {
     } finally {
       if (holder.client) await holder.client.close();
     }
+  }
+
+  private reconcileDetachedRunningTask(
+    store: TaskStore,
+    cur: TaskRecord,
+    lastTurn: string | null,
+    turnStatus: string,
+    agentSummary?: string,
+  ): Record<string, unknown> {
+    const latestRun = store.listRuns(cur.repo, cur.task).at(-1);
+    const sandboxCfg = parseSandboxConfig(cur.sandbox_config);
+    const rev = computeRevision(cur.worktree, cur.base_sha, sandboxCfg.extraWritablePaths);
+    const revHash = rev.ok ? rev.revision : null;
+
+    // P0-1: Only promote to review/ready when we can prove `lastTurn` actually belongs to `latestRun`!
+    const runTurnMatches = Boolean(latestRun?.turn_id && lastTurn && latestRun.turn_id === lastTurn);
+    if (!runTurnMatches) {
+      const neverStarted = !latestRun?.turn_id && (!lastTurn || lastTurn === cur.last_turn);
+      const rollbackFixes =
+        neverStarted && latestRun?.action === "fix" && cur.fixes > 0 ? cur.fixes - 1 : cur.fixes;
+      const diagSummary = neverStarted
+        ? "上次派发在 turn/start 完成前异常中断（未在 Codex 启动新轮次），已安全收敛为 paused 并恢复状态。"
+        : `检测到上次运行记录（turn_id=${latestRun?.turn_id ?? "null"}）与 Codex 最新轮次（${lastTurn ?? "null"}）不一致，已保守收敛为 unverified/paused 供人工核查。`;
+      store.finishRun({
+        repo: cur.repo,
+        task: cur.task,
+        seq: cur.seq,
+        status: "unverified",
+        turnId: latestRun?.turn_id ?? null,
+        summary: diagSummary,
+        taskPatch: {
+          state: "paused",
+          writer: null,
+          fixes: rollbackFixes,
+          revision: revHash,
+        },
+      });
+      return {
+        state: "paused",
+        writer: null,
+        fixes: rollbackFixes,
+        revision: revHash,
+        currentRevision: revHash,
+        revisionChanged: false,
+        reconciled: true,
+        lastRunStatus: "unverified",
+        lastRunAction: latestRun?.action ?? null,
+        lastRunSummary: diagSummary,
+        nextAction: neverStarted
+          ? `上次派发未真正启动已收敛为 paused（seq=${cur.seq}）；请用 expectedSeq=${cur.seq} 调用 task_pause 清理 unverified 记录后重新派发。`
+          : `检测到轮次不匹配（Codex 最新为 ${lastTurn ?? "无"}）；请核对轮次内容后用 expectedSeq=${cur.seq} 调用 task_pause 清理再续派。`,
+      };
+    }
+
+    const isAnalyze = latestRun?.action === "analyze";
+    const runStatus =
+      turnStatus === "completed" ? "completed" : turnStatus === "interrupted" ? "interrupted" : "failed";
+    const nextState: TaskState =
+      turnStatus === "completed" ? (isAnalyze ? "ready" : "review") : "paused";
+    const summaryText = agentSummary || `自动收敛已结束轮次（${turnStatus}）`;
+    store.finishRun({
+      repo: cur.repo,
+      task: cur.task,
+      seq: cur.seq,
+      status: runStatus,
+      turnId: lastTurn,
+      summary: summaryText.slice(0, 2000),
+      taskPatch: {
+        state: nextState,
+        writer: null,
+        ...(lastTurn ? { last_turn: lastTurn } : {}),
+        revision: revHash,
+        ...(nextState === "review" ? { review_kind: "pending" as ReviewKind } : {}),
+      },
+    });
+    const nextAction =
+      nextState === "review"
+        ? `轮次已完成并自动收敛为 review（seq=${cur.seq}）；可审查真实 git diff 后提交 task_review。`
+        : nextState === "ready"
+          ? `只读分析已完成并自动收敛为 ready（seq=${cur.seq}）；可继续派发 task_run。`
+          : `轮次已停止（${turnStatus}）并自动收敛为 paused（seq=${cur.seq}）；可直接用 expectedSeq=${cur.seq} 调用 task_run(action="resume") 续派。`;
+    return {
+      state: nextState,
+      writer: null,
+      revision: revHash,
+      currentRevision: revHash,
+      revisionChanged: false,
+      changedSinceCheckpoint: false,
+      reconciled: true,
+      ...(runStatus !== "completed"
+        ? { lastRunStatus: runStatus, lastRunAction: latestRun?.action ?? null, lastRunSummary: summaryText.slice(0, 2000) }
+        : {}),
+      nextAction,
+    };
   }
 
   private async resolveProjectId(
@@ -874,6 +1122,7 @@ export class CodeBatonService {
     action: "analyze" | "implement" | "resume" | "fix";
     promptText: string;
     explicitProjectId?: string;
+    model?: string;
     effort?: string;
     waitSeconds: number;
     idleTimeoutSeconds?: number;
@@ -893,6 +1142,7 @@ export class CodeBatonService {
       action,
       promptText,
       explicitProjectId,
+      model,
       effort,
       waitSeconds,
       idleTimeoutSeconds,
@@ -909,6 +1159,7 @@ export class CodeBatonService {
     const sandbox: SandboxCapabilities = describeSandboxCapabilities(task.worktree, sandboxConfig, sandboxMode);
     const codexCwd = sandboxConfig.workspaceRoot ?? task.worktree;
     const overrideEffort = normalizeEffortOverride(effort);
+    const overrideModel = normalizeModelOverride(model);
     const idleTimeoutMs =
       idleTimeoutSeconds !== undefined
         ? Math.min(Math.max(idleTimeoutSeconds, 30), 1800) * 1000
@@ -1070,6 +1321,23 @@ export class CodeBatonService {
     let activityCount = 0;
     let latestActivity = "turn starting";
     let currentCommand: string | null = null;
+    let livePlan: LivePlanState | null = null;
+    let liveTokenUsage: LiveTokenUsage | null = null;
+    let turnTokenBaseline: TokenUsageBreakdown | null = null;
+    let turnTokenUsage: TokenUsageBreakdown | null = null;
+    let liveReasoningTail = "";
+    let liveAgentTextTail = "";
+    let liveCommandOutputTail = "";
+    let liveDiff = "";
+    let liveDiffTruncated = false;
+    const liveEvents: LiveEventEntry[] = [];
+    const pushLiveEvent = (kind: LiveEventEntry["kind"], text: string) => {
+      const cleaned = text.replace(/\s+/g, " ").trim().slice(0, 220);
+      if (!cleaned) return;
+      liveEvents.push({ at: new Date().toISOString(), kind, text: cleaned });
+      if (liveEvents.length > 40) liveEvents.shift();
+    };
+    pushLiveEvent("status", `派发 ${action} 轮次`);
     const earlyCompleted = new Map<string, CodexTurn>();
     let signalResolved = false;
     type TurnSignalEvent = {
@@ -1101,12 +1369,112 @@ export class CodeBatonService {
         lastActivityAtMs = Date.now();
         activityCount++;
         latestActivity = `turn completed (${p.turn.status ?? "unknown"})`;
+        pushLiveEvent("status", `轮次结束 (${p.turn.status ?? "unknown"})`);
         if (targetTurnId && p.turn.id === targetTurnId) {
           signal.resolve({ turn: p.turn });
         } else {
           earlyCompleted.set(p.turn.id, p.turn);
         }
         return;
+      }
+      const p = (notifParams && typeof notifParams === "object" ? notifParams : {}) as Record<string, unknown>;
+      const notifThread = typeof p.threadId === "string" ? p.threadId : null;
+      if (!notifThread || notifThread === threadId) {
+        if (method === "turn/plan/updated") {
+          const steps = Array.isArray(p.plan)
+            ? p.plan
+                .filter((s): s is Record<string, unknown> => Boolean(s) && typeof s === "object" && typeof (s as { step?: unknown }).step === "string")
+                .map((s) => ({
+                  step: String(s.step).slice(0, 300),
+                  status: typeof s.status === "string" ? s.status : "pending",
+                }))
+            : [];
+          livePlan = {
+            explanation: typeof p.explanation === "string" && p.explanation.trim() ? p.explanation.trim().slice(0, 500) : null,
+            steps: steps.slice(0, 50),
+          };
+          const doneCount = livePlan.steps.filter((s) => s.status === "completed").length;
+          pushLiveEvent("plan", `计划更新 (${doneCount}/${livePlan.steps.length})`);
+        } else if (method === "thread/tokenUsage/updated") {
+          const tu = p.tokenUsage && typeof p.tokenUsage === "object" ? (p.tokenUsage as Record<string, unknown>) : null;
+          if (tu) {
+            const notifTurn = typeof p.turnId === "string" ? p.turnId : null;
+            const last = parseTokenBreakdown(tu.last);
+            const total = parseTokenBreakdown(tu.total);
+            const modelContextWindow = typeof tu.modelContextWindow === "number" ? tu.modelContextWindow : null;
+            if (notifTurn && targetTurnId && notifTurn !== targetTurnId) {
+              if (total) turnTokenBaseline = total;
+            } else {
+              if (!turnTokenBaseline) {
+                if (total && last) {
+                  turnTokenBaseline = subtractTokenBreakdown(total, last);
+                } else if (total) {
+                  turnTokenBaseline = total;
+                }
+              }
+              if (total && turnTokenBaseline && total.totalTokens >= turnTokenBaseline.totalTokens) {
+                turnTokenUsage = subtractTokenBreakdown(total, turnTokenBaseline);
+              } else if (last) {
+                turnTokenUsage = addTokenBreakdown(turnTokenUsage, last);
+              }
+              liveTokenUsage = {
+                modelContextWindow,
+                turn: turnTokenUsage ?? last,
+                last,
+                total,
+              };
+            }
+          }
+        } else if (method === "turn/diff/updated" && typeof p.diff === "string") {
+          liveDiffTruncated = p.diff.length > 24000;
+          liveDiff = liveDiffTruncated ? `${p.diff.slice(0, 24000)}\n…[实时 diff 已截断]` : p.diff;
+          pushLiveEvent("file", "工作区 diff 已更新");
+        } else if (method === "item/reasoning/summaryTextDelta" || method === "item/reasoning/textDelta") {
+          if (typeof p.delta === "string" && p.delta) {
+            liveReasoningTail = appendBoundedTail(liveReasoningTail, p.delta, 4000);
+          }
+        } else if (method === "item/agentMessage/delta") {
+          if (typeof p.delta === "string" && p.delta) {
+            liveAgentTextTail = appendBoundedTail(liveAgentTextTail, p.delta, 6000);
+          }
+        } else if (method === "item/commandExecution/outputDelta") {
+          if (typeof p.delta === "string" && p.delta) {
+            liveCommandOutputTail = appendBoundedTail(liveCommandOutputTail, p.delta, 8000);
+          }
+        } else if (method === "item/mcpToolCall/progress" && typeof p.message === "string") {
+          pushLiveEvent("tool", p.message);
+        } else if (method === "item/started" || method === "item/completed") {
+          const item = (p.item && typeof p.item === "object" ? p.item : null) as Record<string, unknown> | null;
+          const itemType = typeof item?.type === "string" ? item.type : "";
+          if (itemType === "commandExecution") {
+            const cmd = typeof item?.command === "string" ? item.command.replace(/\s+/g, " ").trim().slice(0, 140) : "";
+            if (method === "item/started") {
+              liveCommandOutputTail = "";
+              pushLiveEvent("command", cmd ? `运行命令: ${cmd}` : "开始执行命令");
+            } else {
+              const exitCode = typeof item?.exitCode === "number" ? `exit=${item.exitCode}` : String(item?.status ?? "done");
+              const dur = typeof item?.durationMs === "number" ? ` (${Math.round(item.durationMs)}ms)` : "";
+              pushLiveEvent("command", `${cmd ? `${cmd} -> ` : ""}${exitCode}${dur}`);
+            }
+          } else if (itemType === "fileChange") {
+            const changes = Array.isArray(item?.changes) ? item.changes : [];
+            const paths = changes
+              .map((c) => (c && typeof c === "object" && typeof (c as { path?: unknown }).path === "string" ? (c as { path: string }).path : ""))
+              .filter(Boolean)
+              .slice(0, 4);
+            if (method === "item/completed" || paths.length) {
+              pushLiveEvent("file", `${method === "item/started" ? "修改文件" : "已改动"}: ${paths.join(", ") || "patch"}`);
+            }
+          } else if (itemType === "mcpToolCall") {
+            const name = [item?.server, item?.tool].filter((x) => typeof x === "string" && x).join("/") || "mcpToolCall";
+            pushLiveEvent("tool", `${method === "item/started" ? "调用工具" : "工具完成"}: ${name}`);
+          } else if (method === "item/completed" && itemType === "reasoning" && !liveReasoningTail) {
+            const sum = Array.isArray(item?.summary) ? item.summary.filter((x): x is string => typeof x === "string").join("\n") : "";
+            if (sum) liveReasoningTail = appendBoundedTail("", sum, 4000);
+          } else if (method === "item/completed" && itemType === "agentMessage" && !liveAgentTextTail && typeof item?.text === "string") {
+            liveAgentTextTail = appendBoundedTail("", item.text, 6000);
+          }
+        }
       }
       const progress = describeProgressNotification(method, notifParams, threadId!, currentCommand);
       if (progress) {
@@ -1127,6 +1495,7 @@ export class CodeBatonService {
         threadId,
         cwd: codexCwd,
         input: [{ type: "text", text: promptText }],
+        ...(overrideModel ? { model: overrideModel } : {}),
         ...(overrideEffort ? { effort: overrideEffort } : {}),
         approvalPolicy: "never",
         sandboxPolicy,
@@ -1180,9 +1549,36 @@ export class CodeBatonService {
       };
     };
 
+    const getLiveTelemetry = (): LiveTelemetrySnapshot => ({
+      ...getActivitySnapshot(),
+      turnId: activeTurnId,
+      action,
+      plan: livePlan ? { explanation: livePlan.explanation, steps: [...livePlan.steps] } : null,
+      tokenUsage: liveTokenUsage,
+      reasoningTail: liveReasoningTail,
+      agentTextTail: liveAgentTextTail,
+      commandOutputTail: liveCommandOutputTail,
+      liveDiff,
+      liveDiffTruncated,
+      events: [...liveEvents],
+    });
+
     const cleanupClient = async () => {
       if (cleanedUp) return;
       cleanedUp = true;
+      if (livePlan || liveTokenUsage || liveEvents.length > 0) {
+        this.recentTelemetry.delete(key);
+        this.recentTelemetry.set(key, {
+          turnId: activeTurnId,
+          plan: livePlan ? { explanation: livePlan.explanation, steps: [...livePlan.steps] } : null,
+          tokenUsage: liveTokenUsage,
+          events: [...liveEvents],
+        });
+        if (this.recentTelemetry.size > 20) {
+          const oldest = this.recentTelemetry.keys().next().value;
+          if (oldest !== undefined) this.recentTelemetry.delete(oldest);
+        }
+      }
       if (watchdogTimer) {
         clearInterval(watchdogTimer);
         watchdogTimer = null;
@@ -1213,6 +1609,7 @@ export class CodeBatonService {
               status: runStatus,
               turnId: activeTurnId,
               summary: ev.forcedStop.reason,
+              tokenUsage: liveTokenUsage ? JSON.stringify(liveTokenUsage) : null,
               taskPatch: { state: "paused", writer: null, last_turn: activeTurnId, revision: revHash },
             });
           } finally {
@@ -1254,6 +1651,7 @@ export class CodeBatonService {
               status: "unverified",
               turnId: activeTurnId,
               summary: ev.exitError,
+              tokenUsage: liveTokenUsage ? JSON.stringify(liveTokenUsage) : null,
               taskPatch: { state: "paused", writer: null, last_turn: activeTurnId, revision: revHash },
             });
           } finally {
@@ -1327,6 +1725,7 @@ export class CodeBatonService {
             seq,
             status: runStatus,
             turnId: finalTurn.id,
+            tokenUsage: liveTokenUsage ? JSON.stringify(liveTokenUsage) : null,
             summary:
               blockedReason ??
               watchdogReason ??
@@ -1417,6 +1816,24 @@ export class CodeBatonService {
       done: donePromise,
       isSettled: () => settled,
       getActivitySnapshot,
+      getLiveTelemetry,
+      steer: async (text: string) => {
+        if (settled) {
+          throw Error("当前 Codex 轮次已结束，无法中途插话；请直接调用 task_run 发起新一轮。");
+        }
+        const cleaned = text.trim();
+        if (!cleaned) throw Error("补充指令不能为空。");
+        const resp = await client.turnSteer({
+          threadId: activeThreadId,
+          expectedTurnId: activeTurnId,
+          input: [{ type: "text", text: cleaned }],
+        });
+        lastActivityAtMs = Date.now();
+        activityCount++;
+        latestActivity = `steered: ${cleaned.replace(/\s+/g, " ").slice(0, 80)}`;
+        pushLiveEvent("status", `中途补充指令: ${cleaned}`);
+        return { turnId: resp.turnId ?? activeTurnId };
+      },
       interrupt: async () => {
         if (settled) {
           return { confirmedStopped: true, latestTurnId: activeTurnId };
@@ -1559,7 +1976,13 @@ export class CodeBatonService {
       if (taskId) {
         existing = store.getTask(ws.repo, taskId);
       } else {
-        existing = store.findTaskByGeminiId(ctx.conversationId);
+        const activeForConv = store.listActiveTasksByGeminiId(ctx.conversationId);
+        if (activeForConv.length > 1) {
+          throw Error(
+            `当前会话同时关联了多个未关闭任务（${activeForConv.map((t) => t.task).join("、")}），请显式传入 task 指定要操作的任务号。`,
+          );
+        }
+        existing = activeForConv[0] ?? null;
         if (existing) {
           taskId = existing.task;
         } else {
@@ -1567,21 +1990,252 @@ export class CodeBatonService {
         }
       }
 
-      if (existing) {
-        if (existing.gemini_id && existing.gemini_id !== ctx.conversationId) {
-          throw Error("此任务已绑定其他 Gemini 会话。");
+      // Cross-conversation claim: explicitly rebind an active task in this workspace to the current conversation.
+      if (input.action === "claim") {
+        if (!input.task?.trim()) {
+          throw Error("action=claim 必须显式传入 task 指定要换绑的任务号。");
+        }
+        if (!existing) {
+          throw Error(`未找到任务 ${taskId}，无法换绑。`);
         }
         if (existing.worktree !== ws.worktree) {
           throw Error(`任务 ${existing.task} 已绑定工作目录 ${existing.worktree}，与当前目录 ${ws.worktree} 不符。`);
         }
         if (existing.state === "closed") {
-          throw Error(`任务 ${existing.task} 已关闭，请核对目录与分支后显式重开或使用新任务号。`);
+          throw Error(`任务 ${existing.task} 已关闭；如需重新开启并绑定到当前对话，请调用 task_run(task="${existing.task}", action="reopen")。`);
         }
+        if (input.expectedSeq !== undefined && existing.seq !== input.expectedSeq) {
+          throw Error(`任务序号已变化（期望 ${input.expectedSeq}，当前 ${existing.seq}，状态 ${existing.state}），请先刷新状态。`);
+        }
+        const prevConv = existing.gemini_id;
+        if (prevConv === ctx.conversationId) {
+          return {
+            status: "claimed",
+            alreadyBound: true,
+            task: existing.task,
+            worktree: existing.worktree,
+            threadId: existing.thread_id,
+            seq: existing.seq,
+            state: existing.state,
+            revision: existing.revision,
+            conversationId: ctx.conversationId,
+            nextAction: `任务 ${existing.task} 已绑定当前对话（seq=${existing.seq}, state=${existing.state}），可直接继续协同。`,
+          };
+        }
+        if (existing.state === "running") {
+          const updated = store.rebindGeminiIdWhileRunning(existing.repo, existing.task, existing.seq, ctx.conversationId);
+          return {
+            status: "claimed",
+            task: updated.task,
+            worktree: updated.worktree,
+            threadId: updated.thread_id,
+            previousConversationId: prevConv,
+            conversationId: ctx.conversationId,
+            seq: updated.seq,
+            state: updated.state,
+            revision: updated.revision,
+            nextAction: `已将运行中任务 ${updated.task} 换绑到当前对话（保持 seq=${updated.seq} 不中断后台轮次）；可调用 task_status 等待收敛或 action="steer" 中途插话。`,
+          };
+        }
+        const requestId = input.requestId?.trim() || randomUUID();
+        const reserved = store.reserveRun({
+          repo: existing.repo,
+          task: existing.task,
+          expectedSeq: input.expectedSeq ?? existing.seq,
+          requestId,
+          actor: "gemini",
+          action: "claim",
+          writer: existing.writer,
+          nextState: existing.state,
+          patch: { gemini_id: ctx.conversationId },
+        });
+        if (reserved.duplicate) {
+          return {
+            status: "duplicate",
+            task: reserved.task.task,
+            seq: reserved.task.seq,
+            state: reserved.task.state,
+            run: reserved.run,
+          };
+        }
+        const done = store.finishRun({
+          repo: existing.repo,
+          task: existing.task,
+          seq: reserved.seq,
+          status: "completed",
+          summary: "换绑到当前 Gemini 会话继续处理",
+        });
+        return {
+          status: "claimed",
+          task: done.task.task,
+          worktree: done.task.worktree,
+          threadId: done.task.thread_id,
+          previousConversationId: prevConv,
+          conversationId: ctx.conversationId,
+          seq: done.task.seq,
+          state: done.task.state,
+          revision: done.task.revision,
+          nextAction: `已将任务 ${done.task.task} 换绑到当前对话（seq=${done.task.seq}, state=${done.task.state}）；后续可直接 task_status / task_run / task_review。`,
+        };
+      }
+
+      // Reopen a closed task (optionally unarchiving its Codex thread, resetting fixes=0, and binding current conversation).
+      if (input.action === "reopen") {
+        if (!input.task?.trim()) {
+          throw Error("action=reopen 必须显式传入 task 指定要重开的已关闭任务号。");
+        }
+        if (!existing) {
+          throw Error(`未找到任务 ${taskId}，无法重开。`);
+        }
+        if (existing.worktree !== ws.worktree) {
+          throw Error(`任务 ${existing.task} 已绑定工作目录 ${existing.worktree}，与当前目录 ${ws.worktree} 不符。`);
+        }
+        if (existing.state !== "closed") {
+          throw Error(`任务 ${existing.task} 当前状态为 ${existing.state}，尚未关闭，无需重开。`);
+        }
+        if (input.expectedSeq !== undefined && existing.seq !== input.expectedSeq) {
+          throw Error(`任务序号已变化（期望 ${input.expectedSeq}，当前 ${existing.seq}，状态 ${existing.state}），请先刷新状态。`);
+        }
+        const reopenSandbox = resolveTaskSandboxConfig(input, existing.sandbox_config, ws.worktree, worktree, this.dbPath);
+        const rev = computeRevision(ws.worktree, existing.base_sha, reopenSandbox.config.extraWritablePaths);
+        let unarchivedThread = false;
+        let unarchiveError: string | undefined;
+        if (existing.thread_id && input.unarchiveThread !== false) {
+          const client = this.createClient();
+          try {
+            await client.threadUnarchive({ threadId: existing.thread_id });
+            unarchivedThread = true;
+          } catch (err) {
+            unarchiveError = err instanceof Error ? err.message : String(err);
+          } finally {
+            await client.close();
+          }
+        }
+        const requestId = input.requestId?.trim() || randomUUID();
+        const reserved = store.reserveRun({
+          repo: existing.repo,
+          task: existing.task,
+          expectedSeq: input.expectedSeq ?? existing.seq,
+          requestId,
+          actor: "gemini",
+          action: "reopen",
+          writer: null,
+          nextState: "ready",
+          patch: {
+            gemini_id: ctx.conversationId,
+            fixes: 0,
+            review_kind: "pending",
+            revision: rev.ok ? rev.revision : existing.revision,
+            ...(reopenSandbox.serialized !== null ? { sandbox_config: reopenSandbox.serialized } : {}),
+          },
+        });
+        if (reserved.duplicate) {
+          return {
+            status: "duplicate",
+            task: reserved.task.task,
+            seq: reserved.task.seq,
+            state: reserved.task.state,
+            run: reserved.run,
+          };
+        }
+        const done = store.finishRun({
+          repo: existing.repo,
+          task: existing.task,
+          seq: reserved.seq,
+          status: "completed",
+          summary: unarchivedThread ? "重新开启已关闭任务并取消归档原 Codex 线程" : "重新开启已关闭任务",
+        });
+        this.panelSnapshotCache.delete(this.taskKey(existing.repo, existing.task));
+        return {
+          status: "reopened",
+          task: done.task.task,
+          worktree: done.task.worktree,
+          threadId: done.task.thread_id,
+          threadUrl: done.task.thread_id ? `codex://threads/${done.task.thread_id}` : null,
+          seq: done.task.seq,
+          state: done.task.state,
+          fixes: done.task.fixes,
+          revision: done.task.revision,
+          unarchivedThread,
+          ...(unarchiveError ? { unarchiveError } : {}),
+          sandbox: describeSandboxCapabilities(ws.worktree, reopenSandbox.config),
+          conversationId: ctx.conversationId,
+          nextAction: `任务 ${done.task.task} 已重新开启为 ready（seq=${done.task.seq}, fixes=0）；可用 expectedSeq=${done.task.seq} 调用 task_run 继续派发。`,
+        };
+      }
+
+      if (existing) {
+        if (existing.gemini_id && existing.gemini_id !== ctx.conversationId) {
+          throw Error(`此任务已绑定其他 Gemini 会话；若要在当前对话接管此任务，请调用 task_run(task="${existing.task}", action="claim") 换绑到当前会话。`);
+        }
+        if (existing.worktree !== ws.worktree) {
+          throw Error(`任务 ${existing.task} 已绑定工作目录 ${existing.worktree}，与当前目录 ${ws.worktree} 不符。`);
+        }
+        if (existing.state === "closed") {
+          throw Error(`任务 ${existing.task} 已关闭；如需在原线程重新开启，请调用 task_run(task="${existing.task}", action="reopen")，或使用新任务号。`);
+        }
+      }
+
+      // Live mid-turn steering via official `turn/steer` without interrupting or bumping seq.
+      if (input.action === "steer") {
+        if (!existing) {
+          throw Error(`未找到任务 ${taskId}，无法中途插话。`);
+        }
+        const steerText = (input.prompt ?? input.goal)?.trim();
+        if (!steerText) {
+          throw Error("action=steer 必须传入 prompt 或 goal 作为中途补充指令。");
+        }
+        const key = this.taskKey(existing.repo, existing.task);
+        const session = this.activeTurns.get(key);
+        if (!session || session.isSettled()) {
+          throw Error(
+            existing.state === "running"
+              ? "当前任务没有由本 MCP 进程托管的活跃连接（可能已重启或在桌面端运行），无法使用 turn/steer 中途插话；请等待完成或先 task_pause 再续派。"
+              : `任务 ${existing.task} 当前不在运行中（state=${existing.state}），请直接调用 task_run(action="implement"|"resume"|"analyze") 发起新一轮。`,
+          );
+        }
+        const steered = await session.steer(steerText);
+        return {
+          status: "steered",
+          task: existing.task,
+          threadId: session.threadId,
+          turnId: steered.turnId,
+          seq: existing.seq,
+          state: existing.state,
+          steeredText: steerText,
+          ...session.getActivitySnapshot(),
+          nextAction: `已将补充指令注入正在运行的 Codex 轮次（turnId=${steered.turnId}）；继续等待完成即可。`,
+        };
       }
 
       const resolvedSandbox = resolveTaskSandboxConfig(input, existing?.sandbox_config, ws.worktree, worktree, this.dbPath);
       const sandboxCfg = resolvedSandbox.config;
       const expectedThreadCwd = sandboxCfg.workspaceRoot ?? ws.worktree;
+
+      // Non-blocking visibility for other concurrent running tasks in the same workspace.
+      const otherRunning = store
+        .listActiveTasksByWorktree(ws.worktree)
+        .filter((t) => t.task !== taskId && t.state === "running");
+      const myExtras = new Set(sandboxCfg.extraWritablePaths);
+      const overlappingExtras: Array<{ task: string; paths: string[] }> = [];
+      if (myExtras.size > 0 && input.action !== "analyze") {
+        for (const other of otherRunning) {
+          const otherExtras = parseSandboxConfig(other.sandbox_config).extraWritablePaths;
+          const overlap = otherExtras.filter((p) => myExtras.has(p));
+          if (overlap.length) overlappingExtras.push({ task: other.task, paths: overlap });
+        }
+      }
+      const concurrencyMeta =
+        otherRunning.length > 0
+          ? {
+              concurrentRunningTasks: otherRunning.map((t) => ({ task: t.task, title: t.title, writer: t.writer })),
+              ...(overlappingExtras.length
+                ? {
+                    overlapWarning: `注意：与正在运行的任务存在重叠的 extraWritablePaths：${overlappingExtras.map((o) => `${o.task}(${o.paths.join(", ")})`).join("；")}，请确认各自修改互不冲突。`,
+                  }
+                : {}),
+            }
+          : {};
 
       // Single-agent Gemini takeover: never spawns Codex App Server.
       if (input.action === "takeover") {
@@ -1986,6 +2640,7 @@ export class CodeBatonService {
           action: input.action,
           promptText,
           explicitProjectId: input.projectId,
+          model: input.model,
           effort: input.effort,
           waitSeconds: input.waitSeconds ?? MAX_DISPATCH_WAIT_SECONDS,
           idleTimeoutSeconds: input.idleTimeoutSeconds,
@@ -1996,13 +2651,161 @@ export class CodeBatonService {
           previousReviewKind,
         });
         handedOff = outcome.handedOff;
-        return outcome.result;
+        return { ...outcome.result, ...concurrencyMeta };
       } finally {
         if (!handedOff) await client.close();
       }
     } finally {
       store.close();
     }
+  }
+
+  private async pauseTaskRecord(
+    store: TaskStore,
+    existing: TaskRecord,
+    opts: {
+      expectedSeq: number;
+      turnId?: string;
+      reason?: string;
+      requestId?: string;
+      actor: RunActor;
+    },
+  ) {
+    if (existing.state === "closed") {
+      throw Error(`任务 ${existing.task} 已关闭，不能再次暂停。`);
+    }
+
+    const requestId = opts.requestId?.trim() || randomUUID();
+    const reserved = store.reserveRun({
+      repo: existing.repo,
+      task: existing.task,
+      expectedSeq: opts.expectedSeq,
+      requestId,
+      actor: opts.actor,
+      action: "pause",
+      writer: null,
+      nextState: "paused",
+      allowWhileRunning: true,
+    });
+    if (reserved.duplicate) {
+      return {
+        status: "duplicate",
+        task: reserved.task.task,
+        seq: reserved.task.seq,
+        state: reserved.task.state,
+        run: reserved.run,
+      };
+    }
+
+    let interruptedTurnId: string | null = null;
+    let confirmedStopped = true;
+    let latestTurnId = existing.last_turn;
+
+    try {
+      const key = this.taskKey(existing.repo, existing.task);
+      const activeSession = this.activeTurns.get(key);
+      if (activeSession) {
+        interruptedTurnId = opts.turnId ?? activeSession.turnId;
+        const stopped = await activeSession.interrupt();
+        confirmedStopped = stopped.confirmedStopped;
+        if (stopped.latestTurnId) latestTurnId = stopped.latestTurnId;
+      } else if (existing.thread_id) {
+        const client = this.createClient();
+        try {
+          const page = await client.threadTurnsList({
+            threadId: existing.thread_id,
+            sortDirection: "desc",
+            limit: 1,
+          });
+          const latest = (page.data ?? page.turns)?.[0];
+          if (latest?.id) latestTurnId = latest.id;
+          const latestIsActive = Boolean(latest?.status && ACTIVE_TURN_STATUSES.has(latest.status));
+
+          if (!latestIsActive) {
+            // Target thread has no active turn (already completed/interrupted): idempotent success, skip turn/interrupt!
+            confirmedStopped = true;
+            if (opts.turnId && latest?.id === opts.turnId) {
+              interruptedTurnId = opts.turnId;
+            }
+          } else {
+            const targetTurn = opts.turnId ?? latest!.id;
+            interruptedTurnId = targetTurn;
+            try {
+              await client.turnInterrupt({ threadId: existing.thread_id, turnId: targetTurn });
+            } catch (err) {
+              if (!isTurnAlreadyStoppedError(err)) {
+                throw err;
+              }
+            }
+            const deadline = Date.now() + this.interruptTimeoutMs;
+            confirmedStopped = false;
+            while (Date.now() < deadline) {
+              const check = await client.threadTurnsList({
+                threadId: existing.thread_id,
+                sortDirection: "desc",
+                limit: 1,
+              });
+              const cur = (check.data ?? check.turns)?.[0];
+              if (cur?.id) latestTurnId = cur.id;
+              if (!cur?.status || !ACTIVE_TURN_STATUSES.has(cur.status)) {
+                confirmedStopped = true;
+                break;
+              }
+              await sleep(Math.min(this.pollIntervalMs, 250));
+            }
+          }
+          await client.threadUnsubscribe({ threadId: existing.thread_id }).catch(() => {});
+        } finally {
+          await client.close();
+        }
+      }
+    } catch (err) {
+      store.finishRun({
+        repo: existing.repo,
+        task: existing.task,
+        seq: reserved.seq,
+        status: "unverified",
+        turnId: interruptedTurnId ?? latestTurnId,
+        summary: err instanceof Error ? err.message : String(err),
+        taskPatch: {
+          state: "paused",
+          writer: null,
+          ...(latestTurnId ? { last_turn: latestTurnId } : {}),
+        },
+      });
+      throw err;
+    }
+
+    const sandboxCfg = parseSandboxConfig(existing.sandbox_config);
+    const rev = computeRevision(existing.worktree, existing.base_sha, sandboxCfg.extraWritablePaths);
+    const done = store.finishRun({
+      repo: existing.repo,
+      task: existing.task,
+      seq: reserved.seq,
+      status: confirmedStopped ? "completed" : "unverified",
+      turnId: interruptedTurnId ?? latestTurnId,
+      summary: opts.reason ?? (confirmedStopped ? "已暂停并确认停止" : "已禁止新派发，但中断状态待核实"),
+      taskPatch: {
+        state: "paused",
+        writer: null,
+        ...(latestTurnId ? { last_turn: latestTurnId } : {}),
+        ...(rev.ok ? { revision: rev.revision } : {}),
+      },
+    });
+
+    return {
+      status: confirmedStopped ? "paused" : "pause_unverified",
+      task: done.task.task,
+      worktree: done.task.worktree,
+      threadId: done.task.thread_id,
+      interruptedTurnId,
+      confirmedStopped,
+      seq: done.task.seq,
+      state: done.task.state,
+      nextAction: confirmedStopped
+        ? `任务已安全暂停（seq=${done.task.seq}）；可用 expectedSeq=${done.task.seq} 调用 task_run(action="resume") 续派，或调用 task_run(action="takeover") 切单端模式。`
+        : `中断状态待核实；请调用 task_status(task="${done.task.task}") 确认线程已停止。`,
+    };
   }
 
   async taskPause(input: TaskPauseInput, rawContext: unknown) {
@@ -2015,149 +2818,577 @@ export class CodeBatonService {
       const existing = store.getTask(ws.repo, input.task);
       if (!existing) throw Error(`未找到任务 ${input.task}。`);
       if (existing.gemini_id && existing.gemini_id !== ctx.conversationId) {
-        throw Error("此任务已绑定其他 Gemini 会话。");
+        throw Error(`此任务已绑定其他 Gemini 会话；若要在当前对话接管此任务，请调用 task_run(task="${existing.task}", action="claim") 换绑到当前会话。`);
       }
       if (existing.worktree !== ws.worktree) {
         throw Error("任务工作目录与当前工作区不匹配。");
       }
-      if (existing.state === "closed") {
-        throw Error(`任务 ${existing.task} 已关闭，不能再次暂停。`);
+      return await this.pauseTaskRecord(store, existing, {
+        expectedSeq: input.expectedSeq,
+        turnId: input.turnId,
+        reason: input.reason,
+        requestId: input.requestId,
+        actor: "gemini",
+      });
+    } finally {
+      store.close();
+    }
+  }
+
+  /**
+   * App-only read-only task list for the CodeBaton right side pane.
+   * Never creates SQLite DB and never acquires a Codex writer lock.
+   */
+  listPanelTasks(rawContext?: unknown): {
+    tasks: PanelTaskItem[];
+    currentConversationId: string | null;
+    currentWorkspaces: string[];
+  } {
+    const parsedCtx = rawContext ? context.safeParse(rawContext) : null;
+    const ctx = parsedCtx?.success ? parsedCtx.data : null;
+    let roots: Set<string> | null = null;
+    if (ctx) {
+      try {
+        roots = expandLookupRoots(ctx.workspacePaths);
+      } catch {
+        roots = new Set(ctx.workspacePaths);
+      }
+    }
+    const rows = listAllTasksReadOnly(this.dbPath);
+    const items: PanelTaskItem[] = rows.map((row) => {
+      const key = this.taskKey(row.repo, row.task);
+      const session = this.activeTurns.get(key);
+      const isLiveHosted = Boolean(session && !session.isSettled());
+      const latestRun = readLatestRunReadOnly(this.dbPath, row.repo, row.task);
+      const sandboxCfg = parseSandboxConfig(row.sandbox_config);
+      return {
+        repo: row.repo,
+        task: row.task,
+        title: row.title,
+        worktree: row.worktree,
+        branch: row.branch,
+        state: row.state,
+        writer: row.writer,
+        seq: row.seq,
+        fixes: row.fixes,
+        reviewKind: row.review_kind,
+        threadId: row.thread_id,
+        lastTurn: row.last_turn,
+        isLiveHosted,
+        isCurrentConversation: Boolean(ctx && row.gemini_id === ctx.conversationId),
+        isCurrentWorkspace: Boolean(roots && roots.has(row.worktree)),
+        lastRunStatus: latestRun?.status ?? null,
+        lastRunAction: latestRun?.action ?? null,
+        lastRunSummary: formatRunSummaryForStatus(latestRun?.summary ?? null),
+        sandbox: describeSandboxCapabilities(row.worktree, sandboxCfg),
+      };
+    });
+
+    const stateWeight = (s: TaskState): number => {
+      switch (s) {
+        case "running": return 0;
+        case "review": return 1;
+        case "paused": return 2;
+        case "ready": return 3;
+        case "passed": return 4;
+        case "closed": return 5;
+      }
+    };
+    items.sort((a, b) => {
+      if (a.isCurrentConversation !== b.isCurrentConversation) return a.isCurrentConversation ? -1 : 1;
+      if (a.isLiveHosted !== b.isLiveHosted) return a.isLiveHosted ? -1 : 1;
+      const aActive = a.state !== "closed";
+      const bActive = b.state !== "closed";
+      if (aActive !== bActive) return aActive ? -1 : 1;
+      if (a.isCurrentWorkspace !== b.isCurrentWorkspace) return a.isCurrentWorkspace ? -1 : 1;
+      const sw = stateWeight(a.state) - stateWeight(b.state);
+      if (sw !== 0) return sw;
+      return b.seq - a.seq;
+    });
+
+    return {
+      tasks: items,
+      currentConversationId: ctx?.conversationId ?? null,
+      currentWorkspaces: ctx?.workspacePaths ?? [],
+    };
+  }
+
+  /**
+   * Read-only full panel snapshot for `open_codex_panel` and app-only `app_panel_detail`.
+   * Strictly read-only: NEVER calls `thread/resume`, NEVER mutates SQLite.
+   */
+  async getPanelDetail(input: PanelDetailInput = {}, rawContext?: unknown) {
+    const listed = this.listPanelTasks(rawContext);
+    const allRows = listAllTasksReadOnly(this.dbPath);
+
+    let chosenItem: PanelTaskItem | undefined;
+    if (input.repo && input.task) {
+      chosenItem = listed.tasks.find((t) => t.repo === input.repo && t.task === input.task);
+    } else if (input.task) {
+      chosenItem = listed.tasks.find((t) => t.task === input.task);
+    } else {
+      chosenItem = listed.tasks[0];
+    }
+
+    if (!chosenItem) {
+      return {
+        empty: true as const,
+        generatedAt: new Date().toISOString(),
+        tasks: listed.tasks,
+        selected: null,
+        hint: input.task
+          ? `未在本地任务库中找到任务 ${input.task}。可在对话中向 CodeBaton 派发或绑定任务后刷新查看。`
+          : "当前暂无 CodeBaton 协同任务。你可以在对话中显式要求调用 Codex，或绑定已有 Codex 线程后在此实时查看详情。",
+      };
+    }
+
+    const row = allRows.find((r) => r.repo === chosenItem!.repo && r.task === chosenItem!.task)!;
+    const key = this.taskKey(row.repo, row.task);
+    const session = this.activeTurns.get(key);
+    const isLiveHosted = Boolean(session && !session.isSettled());
+    const live: LiveTelemetrySnapshot | null = isLiveHosted ? session!.getLiveTelemetry() : null;
+    const retained = !live ? (this.recentTelemetry.get(key) ?? null) : null;
+
+    const sandboxCfg = parseSandboxConfig(row.sandbox_config);
+    const activeSandboxMode: "read-only" | "workspace-write" =
+      isLiveHosted && session?.action === "analyze" ? "read-only" : "workspace-write";
+    const sandbox = describeSandboxCapabilities(row.worktree, sandboxCfg, activeSandboxMode);
+
+    const rawRuns = listRunsReadOnly(this.dbPath, row.repo, row.task);
+    const pendingReject = extractPendingRejectFromRuns(rawRuns);
+
+    const cached = this.panelSnapshotCache.get(key);
+    const useLightweight = Boolean(
+      input.lightweight && isLiveHosted && cached && Date.now() - cached.cachedAtMs < 60_000,
+    );
+
+    let currentRevision: string | null = null;
+    let revisionChanged = false;
+    let revisionError: string | null = null;
+    let workspaceDiff: WorkspaceDiffSummary | null = null;
+    let turns: PanelTurnSummary[] = [];
+    let threadEffort: string | null = session?.threadEffort ?? null;
+    let effectiveEffort: string | null = session?.effectiveEffort ?? null;
+    let lastTurn: string | null = row.last_turn;
+    let turnStatus: string | null = null;
+    let changedSinceCheckpoint = false;
+    let codexReadError: string | null = null;
+    let needsReconcile = false;
+
+    if (useLightweight && cached) {
+      currentRevision = cached.currentRevision;
+      revisionChanged = cached.revisionChanged;
+      revisionError = cached.revisionError;
+      workspaceDiff = input.includeDiff === false ? null : cached.workspaceDiff;
+      turns = cached.turns;
+      threadEffort = threadEffort ?? cached.threadEffort;
+      effectiveEffort = effectiveEffort ?? cached.effectiveEffort;
+      lastTurn = cached.lastTurn ?? lastTurn;
+      turnStatus = cached.turnStatus;
+      changedSinceCheckpoint = cached.changedSinceCheckpoint;
+      needsReconcile = false;
+      codexReadError = cached.codexReadError;
+    } else {
+      const rev = row.worktree && existsSync(row.worktree)
+        ? computeRevision(row.worktree, row.base_sha, sandboxCfg.extraWritablePaths)
+        : null;
+      currentRevision = rev?.ok ? rev.revision : null;
+      revisionChanged = row.revision ? (rev?.ok ? rev.revision !== row.revision : true) : false;
+      revisionError = rev && !rev.ok ? rev.reason : null;
+
+      workspaceDiff =
+        input.includeDiff === false
+          ? null
+          : collectWorkspaceDiffSummary(row.worktree, row.base_sha, sandboxCfg.extraWritablePaths);
+
+      const turnsLimit = Math.min(Math.max(1, Math.trunc(input.turns ?? (input.compactForModel ? 3 : 6))), 10);
+      if (row.thread_id) {
+        const client = this.createClient();
+        try {
+          const { thread } = await client.threadRead({ threadId: row.thread_id, includeTurns: false });
+          if (!threadEffort) threadEffort = thread.reasoningEffort ?? null;
+          if (!effectiveEffort) effectiveEffort = threadEffort;
+          const page = await client.threadTurnsList({
+            threadId: row.thread_id,
+            sortDirection: "desc",
+            limit: turnsLimit,
+            itemsView: "full",
+          });
+          const fetched = page.data ?? page.turns ?? [];
+          turns = fetched.map(summarizeTurnForPanel);
+          const latest = fetched[0];
+          if (latest?.id) {
+            lastTurn = latest.id;
+            turnStatus = latest.status ?? null;
+            changedSinceCheckpoint = row.last_turn !== null ? latest.id !== row.last_turn : true;
+            if (row.state === "running" && !isLiveHosted && turnStatus && !ACTIVE_TURN_STATUSES.has(turnStatus)) {
+              needsReconcile = true;
+            }
+          }
+        } catch (err) {
+          codexReadError = err instanceof Error ? err.message : String(err);
+        } finally {
+          await client.close().catch(() => {});
+        }
       }
 
+      this.panelSnapshotCache.delete(key);
+      this.panelSnapshotCache.set(key, {
+        cachedAtMs: Date.now(),
+        turns,
+        workspaceDiff,
+        threadEffort,
+        effectiveEffort,
+        lastTurn,
+        turnStatus,
+        changedSinceCheckpoint,
+        needsReconcile,
+        currentRevision,
+        revisionChanged,
+        revisionError,
+        codexReadError,
+      });
+      if (this.panelSnapshotCache.size > 20) {
+        const oldest = this.panelSnapshotCache.keys().next().value;
+        if (oldest !== undefined) this.panelSnapshotCache.delete(oldest);
+      }
+    }
+
+    const turnById = new Map(turns.map((t) => [t.turnId, t]));
+    const batonRuns = rawRuns.map((r) => {
+      let pendingIssuesCount = 0;
+      if (r.summary?.startsWith(PENDING_REJECT_PREFIX)) {
+        try {
+          const parsed = JSON.parse(r.summary.slice(PENDING_REJECT_PREFIX.length)) as { issues?: unknown[] };
+          pendingIssuesCount = Array.isArray(parsed.issues) ? parsed.issues.length : 0;
+        } catch {
+          // ignore
+        }
+      }
+      const matchedTurn = r.turn_id ? turnById.get(r.turn_id) : undefined;
+      const uuidV7Iso = !r.started_at && !matchedTurn?.startedAt ? extractUuidV7TimestampIso(r.turn_id) : null;
+      const startedAt =
+        r.started_at ??
+        (matchedTurn?.startedAt ? new Date(matchedTurn.startedAt).toISOString() : null) ??
+        uuidV7Iso;
+      const finishedAt =
+        r.finished_at ??
+        (matchedTurn?.completedAt ? new Date(matchedTurn.completedAt).toISOString() : null);
+      let durationMs: number | null = null;
+      if (startedAt && finishedAt) {
+        const diff = Date.parse(finishedAt) - Date.parse(startedAt);
+        if (Number.isFinite(diff) && diff >= 0) durationMs = diff;
+      } else if (matchedTurn?.durationMs != null) {
+        durationMs = matchedTurn.durationMs;
+      }
+      const runTokenUsage =
+        isLiveHosted && session?.seq === r.seq && live?.tokenUsage
+          ? live.tokenUsage
+          : parsePersistedTokenUsage(r.token_usage);
+      return {
+        seq: r.seq,
+        actor: r.actor,
+        action: r.action,
+        status: r.status,
+        turnId: r.turn_id,
+        summary: formatRunSummaryForStatus(r.summary),
+        startedAt,
+        finishedAt,
+        durationMs,
+        tokenUsage: runTokenUsage,
+        ...(pendingIssuesCount > 0 ? { pendingIssuesCount } : {}),
+      };
+    });
+    const latestRun = batonRuns.at(-1) ?? null;
+    const turnTokenById = new Map<string, LiveTokenUsage>();
+    for (const r of batonRuns) {
+      if (r.turnId && r.tokenUsage) turnTokenById.set(r.turnId, r.tokenUsage);
+    }
+    if (live?.turnId && live.tokenUsage) {
+      turnTokenById.set(live.turnId, live.tokenUsage);
+    }
+    const enrichedTurns = turns.map((t) => ({
+      ...t,
+      tokenUsage: turnTokenById.get(t.turnId) ?? null,
+    }));
+    const latestPersistedTokenUsage =
+      [...batonRuns].reverse().find((r) => r.tokenUsage !== null)?.tokenUsage ?? null;
+
+    const selected = {
+      repo: row.repo,
+      task: row.task,
+      title: row.title,
+      worktree: row.worktree,
+      branch: row.branch,
+      baseSha: row.base_sha,
+      state: row.state,
+      writer: row.writer,
+      seq: row.seq,
+      fixes: row.fixes,
+      maxFixes: MAX_FIX_ROUNDS,
+      reviewKind: row.review_kind,
+      threadId: row.thread_id,
+      threadUrl: row.thread_id ? `codex://threads/${row.thread_id}` : null,
+      projectId: row.project_id,
+      threadEffort,
+      effectiveEffort,
+      lastTurn,
+      turnStatus,
+      changedSinceCheckpoint,
+      needsReconcile,
+      revision: row.revision,
+      currentRevision,
+      revisionChanged,
+      revisionError,
+      sandbox,
+      brief: parseBriefSafe(row.brief),
+      evidence: row.evidence,
+      pendingIssues: pendingReject?.issues ?? null,
+      pendingEvidence: pendingReject?.evidence ?? null,
+      lastRunStatus: latestRun?.status ?? null,
+      lastRunAction: latestRun?.action ?? null,
+      lastRunSummary: latestRun?.summary ?? null,
+      isLiveHosted,
+      live,
+      plan: live?.plan ?? (retained && (!lastTurn || retained.turnId === lastTurn) ? retained.plan : null),
+      tokenUsage:
+        live?.tokenUsage ??
+        (retained && (!lastTurn || retained.turnId === lastTurn) ? retained.tokenUsage : null) ??
+        latestPersistedTokenUsage,
+      liveEvents: live?.events ?? (retained && (!lastTurn || retained.turnId === lastTurn) ? retained.events : []),
+      batonRuns,
+      turns: enrichedTurns,
+      workspaceDiff,
+      diffDeferred: false,
+      codexReadError,
+    };
+
+    const payload = {
+      empty: false as const,
+      generatedAt: new Date().toISOString(),
+      tasks: listed.tasks,
+      selected,
+    };
+
+    // Keep open_codex_panel initial trajectory payload comfortably under Antigravity's 1 MiB cap.
+    if (input.compactForModel && selected.workspaceDiff) {
+      const approxBytes = Buffer.byteLength(JSON.stringify(payload), "utf8");
+      if (approxBytes > 300_000) {
+        selected.workspaceDiff = {
+          ...selected.workspaceDiff,
+          files: selected.workspaceDiff.files.map((f) => ({ ...f, diffPreview: null })),
+        };
+        selected.diffDeferred = true;
+      }
+    }
+
+    return payload;
+  }
+
+  /**
+   * App-only safe pause action triggered from the right side pane confirm button.
+   * Enforces expectedSeq and rejects closed tasks just like task_pause.
+   */
+  async pausePanelTask(input: PanelPauseInput) {
+    const store = TaskStore.open(this.dbPath);
+    try {
+      const existing = store.getTask(input.repo, input.task);
+      if (!existing) throw Error(`未找到任务 ${input.task}。`);
+      this.panelSnapshotCache.delete(this.taskKey(existing.repo, existing.task));
+      return await this.pauseTaskRecord(store, existing, {
+        expectedSeq: input.expectedSeq,
+        reason: input.reason ?? "用户在右侧详情面板手动暂停",
+        requestId: input.requestId,
+        actor: "human",
+      });
+    } finally {
+      store.close();
+    }
+  }
+
+  /**
+   * App-only live mid-turn steer triggered from the CodeBaton right side pane.
+   */
+  async steerPanelTask(input: PanelSteerInput) {
+    const text = input.text?.trim();
+    if (!text) throw Error("补充指令不能为空。");
+    const key = this.taskKey(input.repo, input.task);
+    const session = this.activeTurns.get(key);
+    if (!session || session.isSettled()) {
+      throw Error("当前任务没有由本 MCP 进程托管的活跃轮次，无法中途插话。");
+    }
+    const steered = await session.steer(text);
+    return {
+      status: "steered",
+      task: input.task,
+      threadId: session.threadId,
+      turnId: steered.turnId,
+      seq: session.seq,
+      steeredText: text,
+    };
+  }
+
+  /**
+   * App-only confirm-gated close action from the right side pane.
+   */
+  async closePanelTask(input: PanelCloseInput) {
+    const store = TaskStore.open(this.dbPath);
+    try {
+      const existing = store.getTask(input.repo, input.task);
+      if (!existing) throw Error(`未找到任务 ${input.task}。`);
+      if (existing.state === "closed") {
+        throw Error(`任务 ${existing.task} 已关闭。`);
+      }
+      if (existing.state === "running") {
+        throw Error("任务仍在执行中，请先停止 Codex 或等待完成后再关闭。");
+      }
+      if (existing.seq !== input.expectedSeq) {
+        throw Error(`任务序号已变化（期望 ${input.expectedSeq}，当前 ${existing.seq}，状态 ${existing.state}），请先刷新状态。`);
+      }
       const requestId = input.requestId?.trim() || randomUUID();
       const reserved = store.reserveRun({
         repo: existing.repo,
         task: existing.task,
         expectedSeq: input.expectedSeq,
         requestId,
-        actor: "gemini",
-        action: "pause",
+        actor: "human",
+        action: "review",
         writer: null,
-        nextState: "paused",
-        allowWhileRunning: true,
+        nextState: "closed",
       });
       if (reserved.duplicate) {
-        return {
-          status: "duplicate",
-          task: reserved.task.task,
-          seq: reserved.task.seq,
-          state: reserved.task.state,
-          run: reserved.run,
-        };
+        return { status: "duplicate", task: reserved.task.task, seq: reserved.task.seq, state: reserved.task.state };
       }
-
-      let interruptedTurnId: string | null = null;
-      let confirmedStopped = true;
-      let latestTurnId = existing.last_turn;
-
-      try {
-        const key = this.taskKey(existing.repo, existing.task);
-        const activeSession = this.activeTurns.get(key);
-        if (activeSession) {
-          interruptedTurnId = input.turnId ?? activeSession.turnId;
-          const stopped = await activeSession.interrupt();
-          confirmedStopped = stopped.confirmedStopped;
-          if (stopped.latestTurnId) latestTurnId = stopped.latestTurnId;
-        } else if (existing.thread_id) {
-          const client = this.createClient();
-          try {
-            const page = await client.threadTurnsList({
-              threadId: existing.thread_id,
-              sortDirection: "desc",
-              limit: 1,
-            });
-            const latest = (page.data ?? page.turns)?.[0];
-            if (latest?.id) latestTurnId = latest.id;
-            const latestIsActive = Boolean(latest?.status && ACTIVE_TURN_STATUSES.has(latest.status));
-
-            if (!latestIsActive) {
-              // Target thread has no active turn (already completed/interrupted): idempotent success, skip turn/interrupt!
-              confirmedStopped = true;
-              if (input.turnId && latest?.id === input.turnId) {
-                interruptedTurnId = input.turnId;
-              }
-            } else {
-              const targetTurn = input.turnId ?? latest!.id;
-              interruptedTurnId = targetTurn;
-              try {
-                await client.turnInterrupt({ threadId: existing.thread_id, turnId: targetTurn });
-              } catch (err) {
-                if (!isTurnAlreadyStoppedError(err)) {
-                  throw err;
-                }
-              }
-              const deadline = Date.now() + 5000;
-              confirmedStopped = false;
-              while (Date.now() < deadline) {
-                const check = await client.threadTurnsList({
-                  threadId: existing.thread_id,
-                  sortDirection: "desc",
-                  limit: 1,
-                });
-                const cur = (check.data ?? check.turns)?.[0];
-                if (cur?.id) latestTurnId = cur.id;
-                if (!cur?.status || !ACTIVE_TURN_STATUSES.has(cur.status)) {
-                  confirmedStopped = true;
-                  break;
-                }
-                await sleep(Math.min(this.pollIntervalMs, 250));
-              }
-            }
-            await client.threadUnsubscribe({ threadId: existing.thread_id }).catch(() => {});
-          } finally {
-            await client.close();
-          }
-        }
-      } catch (err) {
-        store.finishRun({
-          repo: existing.repo,
-          task: existing.task,
-          seq: reserved.seq,
-          status: "unverified",
-          turnId: interruptedTurnId ?? latestTurnId,
-          summary: err instanceof Error ? err.message : String(err),
-          taskPatch: {
-            state: "paused",
-            writer: null,
-            ...(latestTurnId ? { last_turn: latestTurnId } : {}),
-          },
-        });
-        throw err;
-      }
-
-      const sandboxCfg = parseSandboxConfig(existing.sandbox_config);
-      const rev = computeRevision(existing.worktree, existing.base_sha, sandboxCfg.extraWritablePaths);
       const done = store.finishRun({
         repo: existing.repo,
         task: existing.task,
         seq: reserved.seq,
-        status: confirmedStopped ? "completed" : "unverified",
-        turnId: interruptedTurnId ?? latestTurnId,
-        summary: input.reason ?? (confirmedStopped ? "已暂停并确认停止" : "已禁止新派发，但中断状态待核实"),
+        status: "completed",
+        summary: `close:${input.evidence ?? "用户在 CodeBaton 面板关闭并归档"}`,
         taskPatch: {
-          state: "paused",
+          state: "closed",
           writer: null,
-          ...(latestTurnId ? { last_turn: latestTurnId } : {}),
-          ...(rev.ok ? { revision: rev.revision } : {}),
+          ...(input.evidence ? { evidence: input.evidence } : {}),
         },
       });
-
+      this.panelSnapshotCache.delete(this.taskKey(existing.repo, existing.task));
+      let archivedThread = false;
+      let archiveError: string | undefined;
+      if (existing.thread_id && input.archiveThread !== false) {
+        const client = this.createClient();
+        try {
+          await client.threadArchive({ threadId: existing.thread_id });
+          archivedThread = true;
+        } catch (err) {
+          archiveError = err instanceof Error ? err.message : String(err);
+        } finally {
+          await client.close();
+        }
+      }
       return {
-        status: confirmedStopped ? "paused" : "pause_unverified",
+        status: "closed",
         task: done.task.task,
-        worktree: done.task.worktree,
-        threadId: done.task.thread_id,
-        interruptedTurnId,
-        confirmedStopped,
         seq: done.task.seq,
         state: done.task.state,
-        nextAction: confirmedStopped
-          ? `任务已安全暂停（seq=${done.task.seq}）；可用 expectedSeq=${done.task.seq} 调用 task_run(action="resume") 续派，或调用 task_run(action="takeover") 切单端模式。`
-          : `中断状态待核实；请调用 task_status(task="${done.task.task}") 确认线程已停止。`,
+        archivedThread,
+        ...(archiveError ? { archiveError } : {}),
       };
     } finally {
       store.close();
     }
+  }
+
+  /**
+   * App-only 1-click reconciliation when a detached `running` task's Codex turn already finished.
+   */
+  async reconcilePanelTask(input: PanelReconcileInput) {
+    const key = this.taskKey(input.repo, input.task);
+    const activeSession = this.activeTurns.get(key);
+    if (activeSession && !activeSession.isSettled()) {
+      return {
+        status: "still_running",
+        task: input.task,
+        seq: activeSession.seq,
+        state: "running" as TaskState,
+      };
+    }
+    const store = TaskStore.open(this.dbPath);
+    try {
+      const cur = store.getTask(input.repo, input.task);
+      if (!cur) throw Error(`未找到任务 ${input.task}。`);
+      if (cur.state !== "running") {
+        return {
+          status: "already_converged",
+          task: cur.task,
+          seq: cur.seq,
+          state: cur.state,
+        };
+      }
+      let lastTurn: string | null = cur.last_turn;
+      let turnStatus = "interrupted";
+      let agentSummary: string | undefined;
+      if (cur.thread_id) {
+        const client = this.createClient();
+        try {
+          const page = await client.threadTurnsList({
+            threadId: cur.thread_id,
+            sortDirection: "desc",
+            limit: 1,
+            itemsView: "full",
+          });
+          const latest = (page.data ?? page.turns)?.[0];
+          if (latest?.id) lastTurn = latest.id;
+          if (latest?.status && ACTIVE_TURN_STATUSES.has(latest.status)) {
+            return {
+              status: "still_running",
+              task: cur.task,
+              seq: cur.seq,
+              state: cur.state,
+              turnId: latest.id,
+              turnStatus: latest.status,
+            };
+          }
+          if (latest?.status) turnStatus = latest.status;
+          if (latest) {
+            const text = extractTurnText(latest, "agentMessage");
+            if (text) agentSummary = text;
+          }
+        } finally {
+          await client.close();
+        }
+      }
+      const reconciled = this.reconcileDetachedRunningTask(store, cur, lastTurn, turnStatus, agentSummary);
+      this.panelSnapshotCache.delete(key);
+      return {
+        status: "reconciled",
+        task: cur.task,
+        seq: cur.seq,
+        turnId: lastTurn,
+        turnStatus,
+        ...reconciled,
+      };
+    } finally {
+      store.close();
+    }
+  }
+
+  /**
+   * App-only read-only loader for full single-file diff (or non-Git artifact text preview).
+   */
+  getPanelFileDiff(input: PanelFileDiffInput) {
+    const row = listAllTasksReadOnly(this.dbPath).find((r) => r.repo === input.repo && r.task === input.task);
+    if (!row) throw Error(`未找到任务 ${input.task}。`);
+    const sandboxCfg = parseSandboxConfig(row.sandbox_config);
+    const res = readFullFileDiff(row.worktree, row.base_sha, input.absPath, sandboxCfg.extraWritablePaths);
+    if (!res.ok) throw Error(res.reason);
+    return {
+      ok: true,
+      repo: row.repo,
+      task: row.task,
+      absPath: input.absPath,
+      diff: res.diff,
+      truncated: res.truncated,
+    };
   }
 
   async taskReview(input: TaskReviewInput, rawContext: unknown) {
@@ -2170,7 +3401,7 @@ export class CodeBatonService {
       const existing = store.getTask(ws.repo, input.task);
       if (!existing) throw Error(`未找到任务 ${input.task}。`);
       if (existing.gemini_id && existing.gemini_id !== ctx.conversationId) {
-        throw Error("此任务已绑定其他 Gemini 会话。");
+        throw Error(`此任务已绑定其他 Gemini 会话；若要在当前对话接管此任务，请调用 task_run(task="${existing.task}", action="claim") 换绑到当前会话。`);
       }
       if (existing.worktree !== ws.worktree) {
         throw Error("任务工作目录与当前工作区不匹配。");
@@ -2383,8 +3614,8 @@ export class CodeBatonService {
       if (!effectiveIssues?.length) {
         throw Error("退回返工（reject）必须至少提供一条阻断问题（issues）。");
       }
-      if (existing.fixes >= 2) {
-        throw Error("已达到最大自动返工次数（2 次），已阻止第三次自动返工，请汇总分歧和证据交由用户处理。");
+      if (existing.fixes >= MAX_FIX_ROUNDS) {
+        throw Error(`已达到最大自动返工次数（${MAX_FIX_ROUNDS} 次），已阻止第 ${MAX_FIX_ROUNDS + 1} 次自动返工，请汇总分歧和证据交由用户处理。`);
       }
 
       const nextFixes = existing.fixes + 1;
@@ -2459,6 +3690,7 @@ export class CodeBatonService {
           requestId,
           action: "fix",
           promptText: buildFixPrompt(existing.task, effectiveIssues, effectiveEvidence),
+          model: input.model,
           effort: input.effort,
           waitSeconds: input.waitSeconds ?? MAX_DISPATCH_WAIT_SECONDS,
           idleTimeoutSeconds: input.idleTimeoutSeconds,

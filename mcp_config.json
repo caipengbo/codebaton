@@ -11,7 +11,8 @@
         "task_status": { "eager": true },
         "task_run": { "eager": true },
         "task_pause": { "eager": true },
-        "task_review": { "eager": true }
+        "task_review": { "eager": true },
+        "open_codex_panel": { "eager": true }
       }
     }
   }

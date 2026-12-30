@@ -394,7 +394,7 @@ function loadConfig() {
     codexBin: process.env.AGY_CODEX_BIN?.trim() || paths.find((p) => existsSync(p)) || "codex",
     clientName: "codebaton",
     clientTitle: "CodeBaton",
-    clientVersion: "0.1.1",
+    clientVersion: "0.2.0",
     idleTtlMs: 3e4,
     rpcTimeoutMs: 2e4
   };
@@ -403,13 +403,14 @@ function loadConfig() {
 // src/git.ts
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync as existsSync2, lstatSync, openSync, readdirSync, readlinkSync, readSync, realpathSync } from "node:fs";
+import { closeSync, existsSync as existsSync2, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync } from "node:fs";
 import { basename, dirname, join as join2, relative, resolve } from "node:path";
 var MAX_BUFFER = 32 * 1024 * 1024;
 var MAX_WALK_FILES = 2e3;
 var MAX_WALK_BYTES = 64 * 1024 * 1024;
 var MAX_SINGLE_UNTRACKED_BYTES = 16 * 1024 * 1024;
 var CHUNK_SIZE = 64 * 1024;
+var MAX_UNTRACKED_PREVIEW_BYTES = 64 * 1024;
 var PRIVATE_STATE_FILES = /* @__PURE__ */ new Set(["bridge.sqlite", "bridge.sqlite-wal", "bridge.sqlite-shm"]);
 var WALK_SKIP_DIRS = /* @__PURE__ */ new Set([
   ".git",
@@ -4739,6 +4740,7 @@ var NEVER = INVALID;
 import { chmodSync, existsSync as existsSync3, mkdirSync } from "node:fs";
 import { dirname as dirname2 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+var MAX_FIX_ROUNDS = 10;
 var TASKS_SCHEMA = `
 CREATE TABLE tasks (
   repo TEXT NOT NULL,
@@ -4753,7 +4755,7 @@ CREATE TABLE tasks (
   state TEXT NOT NULL CHECK (state IN ('ready','running','review','passed','paused','closed')),
   writer TEXT CHECK (writer IS NULL OR writer IN ('gemini','codex')),
   seq INTEGER NOT NULL DEFAULT 0,
-  fixes INTEGER NOT NULL DEFAULT 0 CHECK (fixes BETWEEN 0 AND 2),
+  fixes INTEGER NOT NULL DEFAULT 0 CHECK (fixes BETWEEN 0 AND ${MAX_FIX_ROUNDS}),
   last_turn TEXT,
   revision TEXT,
   review_kind TEXT NOT NULL DEFAULT 'pending' CHECK (review_kind IN ('pending','self','independent','human')),
@@ -4762,12 +4764,16 @@ CREATE TABLE tasks (
   sandbox_config TEXT,
   PRIMARY KEY (repo, task)
 )`;
-var WORKTREE_INDEX = `
-CREATE UNIQUE INDEX IF NOT EXISTS one_active_task_per_worktree
-ON tasks(worktree) WHERE state <> 'closed'`;
-var GEMINI_INDEX = `
-CREATE UNIQUE INDEX IF NOT EXISTS one_active_task_per_gemini
-ON tasks(gemini_id) WHERE gemini_id IS NOT NULL AND state <> 'closed'`;
+var LEGACY_DROP_INDEXES = `
+DROP INDEX IF EXISTS one_active_task_per_worktree;
+DROP INDEX IF EXISTS one_active_task_per_gemini;
+`;
+var WORKTREE_LOOKUP_INDEX = `
+CREATE INDEX IF NOT EXISTS idx_tasks_worktree_state
+ON tasks(worktree, state)`;
+var GEMINI_LOOKUP_INDEX = `
+CREATE INDEX IF NOT EXISTS idx_tasks_gemini_state
+ON tasks(gemini_id, state) WHERE gemini_id IS NOT NULL`;
 var RUNS_SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (
   repo TEXT NOT NULL,
@@ -4779,11 +4785,14 @@ CREATE TABLE IF NOT EXISTS runs (
   turn_id TEXT,
   status TEXT NOT NULL,
   summary TEXT,
+  started_at TEXT,
+  finished_at TEXT,
+  token_usage TEXT,
   PRIMARY KEY (repo, task, seq),
   FOREIGN KEY (repo, task) REFERENCES tasks(repo, task)
 )`;
 var TASK_COLS = "repo, task, title, gemini_id, thread_id, project_id, worktree, branch, base_sha, state, writer, seq, fixes, last_turn, revision, review_kind, brief, evidence, sandbox_config";
-var RUN_COLS = "repo, task, seq, request_id, actor, action, turn_id, status, summary";
+var RUN_COLS = "repo, task, seq, request_id, actor, action, turn_id, status, summary, started_at, finished_at, token_usage";
 var PATCH_KEYS = [
   "title",
   "gemini_id",
@@ -4834,7 +4843,10 @@ function normalizeRunRow(raw) {
     action: String(raw.action),
     turn_id: typeof raw.turn_id === "string" ? raw.turn_id : null,
     status: String(raw.status),
-    summary: typeof raw.summary === "string" ? raw.summary : null
+    summary: typeof raw.summary === "string" ? raw.summary : null,
+    started_at: typeof raw.started_at === "string" ? raw.started_at : null,
+    finished_at: typeof raw.finished_at === "string" ? raw.finished_at : null,
+    token_usage: typeof raw.token_usage === "string" ? raw.token_usage : null
   };
 }
 function tableColumns(db, table) {
@@ -4867,6 +4879,8 @@ function needsMigration(db, cols) {
   if (cols.get("project_id")?.notnull === 1) return true;
   const sqlRow = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'").get();
   if (sqlRow?.sql && /\bgemini_id\s+TEXT\s+UNIQUE\b/i.test(sqlRow.sql)) return true;
+  const fixesCheck = sqlRow?.sql?.match(/\bfixes\b[^,]*CHECK\s*\(\s*fixes\s+BETWEEN\s+0\s+AND\s+(\d+)\s*\)/i);
+  if (fixesCheck && Number(fixesCheck[1]) < MAX_FIX_ROUNDS) return true;
   return false;
 }
 function readTasksReadOnly(dbPath, task, canonicalRoots) {
@@ -4908,7 +4922,8 @@ function readLatestRunReadOnly(dbPath, repo, task) {
   try {
     const cols = tableColumns(db, "runs");
     if (!cols.size || !cols.has("actor")) return null;
-    const row = db.prepare(`SELECT ${RUN_COLS} FROM runs WHERE repo = ? AND task = ? ORDER BY seq DESC LIMIT 1`).get(repo, task);
+    const selectList = ["repo", "task", "seq", "request_id", "actor", "action", "turn_id", "status", "summary", "started_at", "finished_at", "token_usage"].filter((c) => cols.has(c)).join(", ");
+    const row = db.prepare(`SELECT ${selectList} FROM runs WHERE repo = ? AND task = ? ORDER BY seq DESC LIMIT 1`).get(repo, task);
     return row ? normalizeRunRow(row) : null;
   } finally {
     db.close();
@@ -4947,8 +4962,8 @@ var TaskStore = class _TaskStore {
       db.exec("BEGIN IMMEDIATE;");
       try {
         db.exec(TASKS_SCHEMA);
-        db.exec(WORKTREE_INDEX);
-        db.exec(GEMINI_INDEX);
+        db.exec(WORKTREE_LOOKUP_INDEX);
+        db.exec(GEMINI_LOOKUP_INDEX);
         db.exec(RUNS_SCHEMA);
         db.exec("COMMIT;");
       } catch (err) {
@@ -4968,8 +4983,8 @@ var TaskStore = class _TaskStore {
         db.exec("DROP TABLE IF EXISTS runs;");
         db.exec("DROP TABLE tasks;");
         db.exec(TASKS_SCHEMA);
-        db.exec(WORKTREE_INDEX);
-        db.exec(GEMINI_INDEX);
+        db.exec(WORKTREE_LOOKUP_INDEX);
+        db.exec(GEMINI_LOOKUP_INDEX);
         db.exec(RUNS_SCHEMA);
         const insTask = db.prepare(
           `INSERT INTO tasks (${TASK_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -5013,7 +5028,7 @@ var TaskStore = class _TaskStore {
           );
         }
         const insRun = db.prepare(
-          `INSERT INTO runs (${RUN_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO runs (${RUN_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         );
         for (const r of existingRuns) {
           insRun.run(
@@ -5025,7 +5040,10 @@ var TaskStore = class _TaskStore {
             String(r.action),
             typeof r.turn_id === "string" ? r.turn_id : null,
             String(r.status),
-            typeof r.summary === "string" ? r.summary : null
+            typeof r.summary === "string" ? r.summary : null,
+            typeof r.started_at === "string" ? r.started_at : null,
+            typeof r.finished_at === "string" ? r.finished_at : null,
+            typeof r.token_usage === "string" ? r.token_usage : null
           );
         }
         const fkErrors = db.prepare("PRAGMA foreign_key_check").all();
@@ -5046,7 +5064,8 @@ var TaskStore = class _TaskStore {
     }
     const runsCols = tableColumns(db, "runs");
     const needSandboxCol = !cols.has("sandbox_config");
-    if (needSandboxCol || runsCols.size === 0 || !runsCols.has("actor")) {
+    const needRunExtraCols = runsCols.size > 0 && (!runsCols.has("started_at") || !runsCols.has("finished_at") || !runsCols.has("token_usage"));
+    if (needSandboxCol || runsCols.size === 0 || !runsCols.has("actor") || needRunExtraCols) {
       db.exec("BEGIN IMMEDIATE;");
       try {
         if (needSandboxCol) {
@@ -5054,19 +5073,32 @@ var TaskStore = class _TaskStore {
         }
         if (runsCols.size === 0) {
           db.exec(RUNS_SCHEMA);
-        } else if (!runsCols.has("actor")) {
-          db.exec("ALTER TABLE runs ADD COLUMN actor TEXT NOT NULL DEFAULT 'codex';");
+        } else {
+          if (!runsCols.has("actor")) {
+            db.exec("ALTER TABLE runs ADD COLUMN actor TEXT NOT NULL DEFAULT 'codex';");
+          }
+          if (!runsCols.has("started_at")) {
+            db.exec("ALTER TABLE runs ADD COLUMN started_at TEXT;");
+          }
+          if (!runsCols.has("finished_at")) {
+            db.exec("ALTER TABLE runs ADD COLUMN finished_at TEXT;");
+          }
+          if (!runsCols.has("token_usage")) {
+            db.exec("ALTER TABLE runs ADD COLUMN token_usage TEXT;");
+          }
         }
-        db.exec(WORKTREE_INDEX);
-        db.exec(GEMINI_INDEX);
+        db.exec(LEGACY_DROP_INDEXES);
+        db.exec(WORKTREE_LOOKUP_INDEX);
+        db.exec(GEMINI_LOOKUP_INDEX);
         db.exec("COMMIT;");
       } catch (err) {
         db.exec("ROLLBACK;");
         throw err;
       }
     } else {
-      db.exec(WORKTREE_INDEX);
-      db.exec(GEMINI_INDEX);
+      db.exec(LEGACY_DROP_INDEXES);
+      db.exec(WORKTREE_LOOKUP_INDEX);
+      db.exec(GEMINI_LOOKUP_INDEX);
     }
   }
   close() {
@@ -5113,13 +5145,19 @@ var TaskStore = class _TaskStore {
     const rows = this.db.prepare(`SELECT ${TASK_COLS} FROM tasks WHERE task = ?`).all(task);
     return rows.filter((r) => canonicalRoots.has(String(r.worktree))).map(normalizeTaskRow);
   }
+  listActiveTasksByWorktree(worktree) {
+    const rows = this.db.prepare(`SELECT ${TASK_COLS} FROM tasks WHERE worktree = ? AND state <> 'closed' ORDER BY seq DESC`).all(worktree);
+    return rows.map(normalizeTaskRow);
+  }
+  listActiveTasksByGeminiId(geminiId) {
+    const rows = this.db.prepare(`SELECT ${TASK_COLS} FROM tasks WHERE gemini_id = ? AND state <> 'closed' ORDER BY seq DESC`).all(geminiId);
+    return rows.map(normalizeTaskRow);
+  }
   findActiveTaskByWorktree(worktree) {
-    const row = this.db.prepare(`SELECT ${TASK_COLS} FROM tasks WHERE worktree = ? AND state <> 'closed'`).get(worktree);
-    return row ? normalizeTaskRow(row) : null;
+    return this.listActiveTasksByWorktree(worktree)[0] ?? null;
   }
   findTaskByGeminiId(geminiId) {
-    const row = this.db.prepare(`SELECT ${TASK_COLS} FROM tasks WHERE gemini_id = ? AND state <> 'closed'`).get(geminiId);
-    return row ? normalizeTaskRow(row) : null;
+    return this.listActiveTasksByGeminiId(geminiId)[0] ?? null;
   }
   findProjectIdForRepo(repo) {
     const rows = this.db.prepare("SELECT DISTINCT project_id FROM tasks WHERE repo = ? AND project_id IS NOT NULL").all(repo);
@@ -5127,9 +5165,9 @@ var TaskStore = class _TaskStore {
   }
   createTask(input) {
     return this.inTx(() => {
-      const active = this.findActiveTaskByWorktree(input.worktree);
-      if (active) {
-        throw Error(`\u5DE5\u4F5C\u76EE\u5F55\u5DF2\u88AB\u672A\u5173\u95ED\u4EFB\u52A1 ${active.task} \u5360\u7528\uFF0C\u8BF7\u4F7F\u7528\u72EC\u7ACB worktree \u6216\u5148\u5173\u95ED\u539F\u4EFB\u52A1\u3002`);
+      const dup = this.getTask(input.repo, input.task);
+      if (dup) {
+        throw Error(`\u4EFB\u52A1 ${input.task} \u5DF2\u5B58\u5728\uFF08\u72B6\u6001=${dup.state}\uFF0Cseq=${dup.seq}\uFF09\uFF0C\u8BF7\u4F7F\u7528\u65B0\u4EFB\u52A1\u53F7\u6216\u7EED\u63A5\u539F\u4EFB\u52A1\u3002`);
       }
       this.db.prepare(
         `INSERT INTO tasks (${TASK_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)`
@@ -5197,7 +5235,7 @@ var TaskStore = class _TaskStore {
       if (Number(changed) !== 1) {
         throw Error("\u4EFB\u52A1\u72B6\u6001\u5E76\u53D1\u51B2\u7A81\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5\u3002");
       }
-      this.db.prepare(`INSERT INTO runs (${RUN_COLS}) VALUES (?, ?, ?, ?, ?, ?, NULL, 'pending', NULL)`).run(input.repo, input.task, nextSeq, input.requestId, input.actor, input.action);
+      this.db.prepare(`INSERT INTO runs (${RUN_COLS}) VALUES (?, ?, ?, ?, ?, ?, NULL, 'pending', NULL, ?, NULL, NULL)`).run(input.repo, input.task, nextSeq, input.requestId, input.actor, input.action, (/* @__PURE__ */ new Date()).toISOString());
       const run = this.getRun(input.repo, input.task, nextSeq);
       const task = this.getTask(input.repo, input.task);
       return { duplicate: false, seq: nextSeq, run, task };
@@ -5224,8 +5262,17 @@ var TaskStore = class _TaskStore {
   finishRun(input) {
     return this.inTx(() => {
       const updated = this.db.prepare(
-        "UPDATE runs SET status = ?, turn_id = COALESCE(?, turn_id), summary = COALESCE(?, summary) WHERE repo = ? AND task = ? AND seq = ?"
-      ).run(input.status, input.turnId ?? null, input.summary ?? null, input.repo, input.task, input.seq).changes;
+        "UPDATE runs SET status = ?, turn_id = COALESCE(?, turn_id), summary = COALESCE(?, summary), finished_at = COALESCE(finished_at, ?), token_usage = COALESCE(?, token_usage) WHERE repo = ? AND task = ? AND seq = ?"
+      ).run(
+        input.status,
+        input.turnId ?? null,
+        input.summary ?? null,
+        (/* @__PURE__ */ new Date()).toISOString(),
+        input.tokenUsage ?? null,
+        input.repo,
+        input.task,
+        input.seq
+      ).changes;
       if (Number(updated) !== 1) {
         throw Error(`\u672A\u627E\u5230\u53EF\u66F4\u65B0\u7684\u6267\u884C\u8BB0\u5F55\uFF08seq=${input.seq}\uFF09\u3002`);
       }
@@ -5265,6 +5312,27 @@ var TaskStore = class _TaskStore {
       }
       values.push(repo, task, expectedSeq);
       const changed = this.db.prepare(`UPDATE tasks SET ${sets.join(", ")} WHERE repo = ? AND task = ? AND seq = ?`).run(...values).changes;
+      if (Number(changed) !== 1) {
+        throw Error("\u4EFB\u52A1\u72B6\u6001\u5E76\u53D1\u51B2\u7A81\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5\u3002");
+      }
+      return this.getTask(repo, task);
+    });
+  }
+  /**
+   * Rebinds a running task's gemini_id to a new conversation WITHOUT bumping seq,
+   * so the in-flight hosted turn's finishRun(seq) still converges cleanly.
+   */
+  rebindGeminiIdWhileRunning(repo, task, expectedSeq, newGeminiId) {
+    return this.inTx(() => {
+      const cur = this.getTask(repo, task);
+      if (!cur) throw Error(`\u672A\u627E\u5230\u4EFB\u52A1 ${task}\u3002`);
+      if (cur.seq !== expectedSeq) {
+        throw Error(`\u4EFB\u52A1\u5E8F\u53F7\u5DF2\u53D8\u5316\uFF08\u671F\u671B ${expectedSeq}\uFF0C\u5F53\u524D ${cur.seq}\uFF0C\u72B6\u6001 ${cur.state}\uFF09\uFF0C\u8BF7\u5148\u5237\u65B0\u72B6\u6001\u3002`);
+      }
+      if (cur.state !== "running") {
+        throw Error(`\u4EFB\u52A1 ${task} \u5F53\u524D\u4E0D\u5728\u8FD0\u884C\u4E2D\uFF08\u72B6\u6001 ${cur.state}\uFF09\uFF0C\u8BF7\u4F7F\u7528\u5E38\u89C4\u6362\u7ED1\u6D41\u7A0B\u3002`);
+      }
+      const changed = this.db.prepare("UPDATE tasks SET gemini_id = ? WHERE repo = ? AND task = ? AND seq = ? AND state = 'running'").run(newGeminiId, repo, task, expectedSeq).changes;
       if (Number(changed) !== 1) {
         throw Error("\u4EFB\u52A1\u72B6\u6001\u5E76\u53D1\u51B2\u7A81\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5\u3002");
       }

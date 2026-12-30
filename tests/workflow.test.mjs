@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { formatWatchSnapshot, parseWatchArgs, runCli, runDoctor, runWatch } from '../dist/cli.js';
 import { computeRevision, inspectWorkspace } from '../dist/git.js';
 import { CodeBatonService } from '../dist/service.js';
@@ -151,7 +152,10 @@ function createMockCodex() {
         }
         return { turn: { id: turnId, status: 'inProgress' } };
       },
-      async turnSteer() { return {}; },
+      async turnSteer(params) {
+        calls.push({ method: 'turn/steer', params });
+        return { turnId: params.expectedTurnId };
+      },
       async turnInterrupt({ threadId, turnId }) {
         calls.push({ method: 'turn/interrupt', threadId, turnId });
         if (behavior.interruptError) throw Error(behavior.interruptError);
@@ -189,7 +193,7 @@ test('hooks.json and context.mjs match all 4 eager tools and prefer non-empty ro
   assert.deepEqual(runHook({ hookEventName: 'PreToolUse', toolCall: { name: 'call_mcp_tool' }, conversationId: childId, workspacePaths: [root] }), {});
 });
 
-test('dual-agent lifecycle: analyze -> implement -> 2 reworks -> 3rd rework blocked -> stale review rejected -> pass -> close', async (t) => {
+test('dual-agent lifecycle: analyze -> implement -> 10 reworks -> 11th rework blocked -> stale review rejected -> pass -> close', async (t) => {
   const repo = initRepo(t);
   const dataDir = realpathSync(mkdtempSync(join(tmpdir(), 'codebaton-db-')));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
@@ -233,29 +237,22 @@ test('dual-agent lifecycle: analyze -> implement -> 2 reworks -> 3rd rework bloc
   assert.equal(mock.calls.filter((c) => c.method === 'thread/start').length, 1);
   assert.equal(mock.calls.find((c) => c.method === 'thread/resume').params.sandbox, 'workspace-write');
 
-  // 3. Rework #1 and #2 succeed on same thread; #3 is blocked!
+  // 3. Rework #1..#10 succeed on same thread; #11 is blocked!
   mock.behavior.onTurnStart = null;
-  const rw1 = await service.taskReview({
-    task: 'CTS-042',
-    expectedSeq: impl.seq,
-    verdict: 'reject',
-    revision: impl.revision,
-    turnId: impl.turnId,
-    issues: [{ id: 'R1-01', expected: 'handle compound error', actual: 'masked real error' }],
-  }, ctx);
-  assert.equal(rw1.fixes, 1);
-  assert.equal(rw1.threadId, threadId);
-
-  const rw2 = await service.taskReview({
-    task: 'CTS-042',
-    expectedSeq: rw1.seq,
-    verdict: 'reject',
-    revision: rw1.revision,
-    turnId: rw1.turnId,
-    issues: [{ id: 'R2-01', expected: 'add test', actual: 'missing negative case' }],
-  }, ctx);
-  assert.equal(rw2.fixes, 2);
-  assert.equal(rw2.threadId, threadId);
+  let lastRw = impl;
+  for (let i = 1; i <= 10; i++) {
+    lastRw = await service.taskReview({
+      task: 'CTS-042',
+      expectedSeq: lastRw.seq,
+      verdict: 'reject',
+      revision: lastRw.revision,
+      turnId: lastRw.turnId,
+      issues: [{ id: `R${i}-01`, expected: `fix issue ${i}`, actual: `issue ${i} present` }],
+    }, ctx);
+    assert.equal(lastRw.fixes, i);
+    assert.equal(lastRw.threadId, threadId);
+  }
+  const rw2 = lastRw;
 
   await assert.rejects(service.taskReview({
     task: 'CTS-042',
@@ -263,8 +260,8 @@ test('dual-agent lifecycle: analyze -> implement -> 2 reworks -> 3rd rework bloc
     verdict: 'reject',
     revision: rw2.revision,
     turnId: rw2.turnId,
-    issues: [{ id: 'R3-01', expected: 'x', actual: 'y' }],
-  }, ctx), /最大自动返工次数/);
+    issues: [{ id: 'R11-01', expected: 'x', actual: 'y' }],
+  }, ctx), /最大自动返工次数（10 次）/);
 
   // 4. Modifying an untracked file during Review invalidates pass!
   writeFileSync(join(repo, 'untracked-note.txt'), 'changed during review\n');
@@ -656,8 +653,57 @@ test('parallel tasks isolate worktrees, auto-id, duplicate requestId, single-age
   const autoDup = await service.taskRun({ action: 'takeover', expectedSeq: 99, requestId: 'dup-take' }, ctxA);
   assert.equal(autoDup.status, 'duplicate');
 
-  // Task B cannot occupy Task A's active worktree, but succeeds in its own worktree B.
-  await assert.rejects(service.taskRun({ task: 'P-B', action: 'takeover', worktree: repo }, ctxB), /已被未关闭任务/);
+  // Multiple active tasks can coexist AND run concurrently in the SAME workspace (e.g. scs-dev + artifacts/worktrees)!
+  const sameWsTask = await service.taskRun({ task: 'P-SAME-WS', action: 'takeover', worktree: repo }, ctxB);
+  assert.equal(sameWsTask.worktree, repo);
+
+  // Same conversation can hold multiple explicit tasks; omitting task when >1 active asks to specify task!
+  const secondInCtxA = await service.taskRun({ task: 'P-A2', action: 'takeover', title: 'Second task in same chat' }, ctxA);
+  assert.equal(secondInCtxA.task, 'P-A2');
+  await assert.rejects(service.taskRun({ action: 'takeover' }, ctxA), /多个未关闭任务/);
+
+  // Two Codex tasks in the SAME workspace run simultaneously in parallel with independent threads & extraWritablePaths!
+  const subWt1 = join(wtParent, 'sub-wt-1');
+  const subWt2 = join(wtParent, 'sub-wt-2');
+  mkdirSync(subWt1);
+  mkdirSync(subWt2);
+  mock.behavior.completeTurn = false;
+  const runPar1 = await service.taskRun({
+    task: 'PAR-1',
+    action: 'implement',
+    worktree: repo,
+    extraWritablePaths: [subWt1],
+    waitSeconds: 0,
+    goal: 'work 1 in sub-wt-1',
+  }, ctxB);
+  assert.equal(runPar1.status, 'running');
+  const runPar2 = await service.taskRun({
+    task: 'PAR-2',
+    action: 'implement',
+    worktree: repo,
+    extraWritablePaths: [subWt2],
+    waitSeconds: 0,
+    goal: 'work 2 in sub-wt-2',
+  }, { conversationId: randomUUID(), workspacePaths: [repo] });
+  assert.equal(runPar2.status, 'running');
+  assert.notEqual(runPar1.threadId, runPar2.threadId);
+  assert.equal(runPar2.concurrentRunningTasks?.some((c) => c.task === 'PAR-1'), true);
+  assert.equal(runPar2.overlapWarning, undefined, 'disjoint extraWritablePaths produce no overlap warning');
+
+  // Overlapping extraWritablePaths emits a clear non-blocking overlapWarning while still allowing parallel execution!
+  const runPar3 = await service.taskRun({
+    task: 'PAR-3',
+    action: 'implement',
+    worktree: repo,
+    extraWritablePaths: [subWt1],
+    waitSeconds: 0,
+    goal: 'overlap check',
+  }, { conversationId: randomUUID(), workspacePaths: [repo] });
+  assert.equal(runPar3.status, 'running');
+  assert.match(runPar3.overlapWarning ?? '', /PAR-1/);
+  mock.behavior.completeTurn = true;
+
+  // Separate worktree B also works cleanly alongside workspace tasks.
   const taskB = await service.taskRun({ task: 'P-B', action: 'takeover', worktree: canonB }, ctxB);
   assert.equal(taskB.worktree, canonB);
 
@@ -924,10 +970,12 @@ test('pack.mjs produces a clean runtime zip and install.sh installs from both lo
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
 
   execFileSync(process.execPath, [join(root, 'scripts/pack.mjs')], { cwd: root, stdio: 'pipe' });
-  const zipPath = join(root, 'dist/codebaton-v0.1.1.zip');
+  const pkgVersion = JSON.parse(readFileSync(join(root, 'plugin.json'), 'utf8')).version;
+  const zipPath = join(root, `dist/codebaton-v${pkgVersion}.zip`);
   const entries = execFileSync('unzip', ['-Z1', zipPath], { encoding: 'utf8' }).trim().split('\n');
   assert.equal(entries.includes('codebaton/plugin.json'), true);
   assert.equal(entries.includes('codebaton/install.sh'), true);
+  assert.equal(entries.includes('codebaton/assets/codex-panel.html'), true);
   assert.equal(entries.includes('codebaton/scripts/codebaton.mjs'), true);
   assert.equal(entries.includes('codebaton/scripts/codebaton-cli.mjs'), true);
   assert.equal(entries.some((e) => e.includes('node_modules') || e.includes('/src/') || e.includes('/tests/')), false);
@@ -937,10 +985,12 @@ test('pack.mjs produces a clean runtime zip and install.sh installs from both lo
   execFileSync('bash', [join(root, 'install.sh'), '--dest', destLocal, '--no-doctor'], { cwd: root, stdio: 'pipe' });
   assert.equal(JSON.parse(readFileSync(join(destLocal, 'plugin.json'), 'utf8')).name, 'codebaton');
   assert.equal(readFileSync(join(destLocal, 'mcp_config.json'), 'utf8'), readFileSync(join(root, 'mcp_config.json'), 'utf8'));
+  assert(readFileSync(join(destLocal, 'assets/codex-panel.html'), 'utf8').includes('ui/initialize'));
 
   // Install from zip into isolated destination and run doctor --offline against installed CLI.
   const destZip = join(scratch, 'installed-zip');
   execFileSync('bash', [join(root, 'install.sh'), '--from', zipPath, '--dest', destZip, '--no-doctor'], { cwd: scratch, stdio: 'pipe' });
+  assert(readFileSync(join(destZip, 'assets/codex-panel.html'), 'utf8').includes('ui/initialize'));
   const doc = JSON.parse(execFileSync(process.execPath, [join(destZip, 'scripts/codebaton-cli.mjs'), 'doctor', '--offline'], {
     env: { PATH: process.env.PATH, HOME: scratch },
     encoding: 'utf8',
@@ -1803,4 +1853,181 @@ test('Feedback-3 P1-1..P1-5, P1-7 & P2-1..P2-4: read-only status isolation, Desk
     revision: stDesktop.currentRevision,
     turnId: desktopTurnId,
   }, subCtx), /已关闭/);
+});
+
+test('SQLite migration upgrades legacy CHECK (fixes BETWEEN 0 AND 2) constraint to 10 without data loss', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'codebaton-mig-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dbPath = join(dir, 'bridge.sqlite');
+  const legacyDb = new DatabaseSync(dbPath);
+  legacyDb.exec(`
+    CREATE TABLE tasks (
+      repo TEXT NOT NULL,
+      task TEXT NOT NULL,
+      title TEXT NOT NULL,
+      gemini_id TEXT,
+      thread_id TEXT UNIQUE,
+      project_id TEXT,
+      worktree TEXT NOT NULL,
+      branch TEXT NOT NULL,
+      base_sha TEXT NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('ready','running','review','passed','paused','closed')),
+      writer TEXT CHECK (writer IS NULL OR writer IN ('gemini','codex')),
+      seq INTEGER NOT NULL DEFAULT 0,
+      fixes INTEGER NOT NULL DEFAULT 0 CHECK (fixes BETWEEN 0 AND 2),
+      last_turn TEXT,
+      revision TEXT,
+      review_kind TEXT NOT NULL DEFAULT 'pending' CHECK (review_kind IN ('pending','self','independent','human')),
+      brief TEXT,
+      evidence TEXT,
+      sandbox_config TEXT,
+      PRIMARY KEY (repo, task)
+    );
+    INSERT INTO tasks (repo, task, title, worktree, branch, base_sha, state, seq, fixes)
+    VALUES ('/tmp/r', 'T-MIG', 'Legacy task', '/tmp/r', 'main', 'abc', 'review', 5, 2);
+  `);
+  legacyDb.close();
+
+  const store = TaskStore.open(dbPath);
+  try {
+    const reserved = store.reserveRun({
+      repo: '/tmp/r',
+      task: 'T-MIG',
+      expectedSeq: 5,
+      requestId: 'req-mig-3',
+      actor: 'codex',
+      action: 'fix',
+      writer: 'codex',
+      nextState: 'running',
+      patch: { fixes: 3 },
+    });
+    assert.equal(reserved.task.fixes, 3);
+    const done = store.finishRun({
+      repo: '/tmp/r',
+      task: 'T-MIG',
+      seq: reserved.seq,
+      status: 'completed',
+      taskPatch: { state: 'review', writer: null, fixes: 10 },
+    });
+    assert.equal(done.task.fixes, 10);
+  } finally {
+    store.close();
+  }
+});
+
+test('claim (idle & running cross-conversation handoff), reopen (unarchive + reset fixes), steer (mid-turn), model override, and annotated listCandidates', async (t) => {
+  const repo = initRepo(t);
+  const otherRepo = initRepo(t);
+  const dataDir = realpathSync(mkdtempSync(join(tmpdir(), 'codebaton-v12-')));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const dbPath = join(dataDir, 'bridge.sqlite');
+  const mock = createMockCodex();
+  const svc = new CodeBatonService({ dbPath, createClient: mock.makeClient, pollIntervalMs: 20 });
+  t.after(() => svc.shutdown());
+
+  const ctxA = { conversationId: randomUUID(), workspacePaths: [repo] };
+  const ctxB = { conversationId: randomUUID(), workspacePaths: [repo] };
+  const ctxOther = { conversationId: randomUUID(), workspacePaths: [otherRepo] };
+
+  // 1. Optional model override passed cleanly to turn/start!
+  const first = await svc.taskRun({
+    task: 'V12-1',
+    title: 'Flexible handoff',
+    action: 'implement',
+    model: 'gpt-5.3-codex',
+    effort: 'medium',
+    goal: 'initial impl',
+  }, ctxA);
+  assert.equal(first.status, 'completed');
+  const firstStart = mock.calls.find((c) => c.method === 'turn/start');
+  assert.equal(firstStart.params.model, 'gpt-5.3-codex');
+  assert.equal(firstStart.params.effort, 'medium');
+
+  // 2. listCandidates returns boundTask & boundState annotations!
+  const extraThreadId = randomUUID();
+  mock.threads.set(extraThreadId, { id: extraThreadId, cwd: repo, name: 'Unbound work', projectId: null, ephemeral: false });
+  const candsRes = await svc.taskStatus({ task: 'NEW-LOOK', listCandidates: true }, ctxA);
+  const boundCand = candsRes.candidates.find((c) => c.threadId === first.threadId);
+  const unboundCand = candsRes.candidates.find((c) => c.threadId === extraThreadId);
+  assert.equal(boundCand?.boundTask, 'V12-1');
+  assert.equal(boundCand?.boundState, 'review');
+  assert.equal(unboundCand?.boundTask, null);
+  assert.equal(unboundCand?.boundState, null);
+
+  // 3. Cross-conversation access rejects with claim hint; claim from ctxB succeeds, claim from wrong workspace fails!
+  await assert.rejects(svc.taskStatus({ task: 'V12-1' }, ctxB), /action="claim"/);
+  await assert.rejects(svc.taskRun({ task: 'V12-1', action: 'claim' }, ctxOther), /未找到任务/);
+  const claimedIdle = await svc.taskRun({ task: 'V12-1', action: 'claim' }, ctxB);
+  assert.equal(claimedIdle.status, 'claimed');
+  assert.equal(claimedIdle.conversationId, ctxB.conversationId);
+  assert.equal(claimedIdle.previousConversationId, ctxA.conversationId);
+  assert.equal(claimedIdle.seq, first.seq + 1);
+  // Idempotent repeat claim by same conversation.
+  const claimedAgain = await svc.taskRun({ task: 'V12-1', action: 'claim' }, ctxB);
+  assert.equal(claimedAgain.alreadyBound, true);
+
+  // 4. Reject passes optional model override + live mid-turn steer + claim while running!
+  mock.behavior.completeTurn = false;
+  const fixRunning = await svc.taskReview({
+    task: 'V12-1',
+    expectedSeq: claimedIdle.seq,
+    verdict: 'reject',
+    revision: first.revision,
+    turnId: first.turnId,
+    model: 'o4-mini',
+    waitSeconds: 0,
+    issues: [{ id: 'R-1', expected: 'a', actual: 'b' }],
+  }, ctxB);
+  assert.equal(fixRunning.status, 'running');
+  assert.equal(fixRunning.fixes, 1);
+  const fixStartCall = mock.calls.filter((c) => c.method === 'turn/start').at(-1);
+  assert.equal(fixStartCall.params.model, 'o4-mini');
+
+  // Mid-turn steer via task_run(action="steer") injects into active turn WITHOUT bumping seq!
+  const steered = await svc.taskRun({
+    task: 'V12-1',
+    action: 'steer',
+    prompt: 'Also add a regression test for edge case',
+  }, ctxB);
+  assert.equal(steered.status, 'steered');
+  assert.equal(steered.seq, fixRunning.seq);
+  assert.equal(mock.calls.some((c) => c.method === 'turn/steer' && c.params.expectedTurnId === fixRunning.turnId), true);
+
+  // Claim while running rebinds gemini_id to ctxA WITHOUT bumping seq so background finishRun still converges!
+  const claimedRunning = await svc.taskRun({ task: 'V12-1', action: 'claim' }, ctxA);
+  assert.equal(claimedRunning.status, 'claimed');
+  assert.equal(claimedRunning.seq, fixRunning.seq);
+  assert.equal(claimedRunning.state, 'running');
+
+  // Complete the running turn -> ctxA sees it cleanly converged to review!
+  const activeTurn = mock.turns.get(first.threadId).at(-1);
+  activeTurn.status = 'completed';
+  mock.emitNotification('turn/completed', { threadId: first.threadId, turn: activeTurn });
+  const converged = await svc.taskStatus({ task: 'V12-1', waitSeconds: 1 }, ctxA);
+  assert.equal(converged.state, 'review');
+
+  // 5. Close task -> claim rejects closed task with reopen hint -> reopen unarchives thread, resets fixes=0, binds ctxB!
+  const closed = await svc.taskReview({ task: 'V12-1', expectedSeq: converged.seq, verdict: 'close' }, ctxA);
+  assert.equal(closed.state, 'closed');
+  assert.equal(closed.archivedThread, true);
+  await assert.rejects(svc.taskRun({ task: 'V12-1', action: 'claim' }, ctxB), /action="reopen"/);
+
+  const reopened = await svc.taskRun({ task: 'V12-1', action: 'reopen' }, ctxB);
+  assert.equal(reopened.status, 'reopened');
+  assert.equal(reopened.state, 'ready');
+  assert.equal(reopened.fixes, 0);
+  assert.equal(reopened.unarchivedThread, true);
+  assert.equal(reopened.conversationId, ctxB.conversationId);
+  assert.equal(mock.calls.some((c) => c.method === 'thread/unarchive' && c.params.threadId === first.threadId), true);
+
+  // Reopened task can immediately run a new turn in ctxB on the same thread!
+  mock.behavior.completeTurn = true;
+  const resumedAfterReopen = await svc.taskRun({
+    task: 'V12-1',
+    action: 'resume',
+    expectedSeq: reopened.seq,
+    goal: 'follow-up after reopen',
+  }, ctxB);
+  assert.equal(resumedAfterReopen.status, 'completed');
+  assert.equal(resumedAfterReopen.threadId, first.threadId);
 });

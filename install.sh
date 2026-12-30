@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="0.1.1"
+VERSION="0.2.0"
 REPO="${CODEBATON_REPO:-caipengbo/codebaton}"
 DEST="${CODEBATON_PLUGIN_DIR:-$HOME/.gemini/config/plugins/codebaton}"
 FROM_SOURCE=""
@@ -109,6 +109,7 @@ for extra in README.md LICENSE THIRD-PARTY-NOTICES.txt; do
   [ -f "$SRC_DIR/$extra" ] && cp "$SRC_DIR/$extra" "$STAGE/"
 done
 cp "$SRC_DIR/assets/logo.svg" "$STAGE/assets/"
+[ -f "$SRC_DIR/assets/codex-panel.html" ] && cp "$SRC_DIR/assets/codex-panel.html" "$STAGE/assets/"
 cp "$SRC_DIR/rules/AGENTS.md" "$STAGE/rules/"
 cp "$SRC_DIR/scripts/context.mjs" "$SRC_DIR/scripts/codebaton.mjs" "$SRC_DIR/scripts/codebaton-cli.mjs" "$STAGE/scripts/"
 chmod +x "$STAGE/scripts/codebaton.mjs" "$STAGE/scripts/codebaton-cli.mjs"

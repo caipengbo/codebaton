@@ -6,7 +6,19 @@ export type TaskState = "ready" | "running" | "review" | "passed" | "paused" | "
 export type TaskWriter = "gemini" | "codex" | null;
 export type ReviewKind = "pending" | "self" | "independent" | "human";
 export type RunActor = "codex" | "gemini" | "human";
-export type RunAction = "analyze" | "implement" | "resume" | "fix" | "takeover" | "bind" | "pause" | "review" | "checkpoint";
+export type RunAction =
+  | "analyze"
+  | "implement"
+  | "resume"
+  | "fix"
+  | "takeover"
+  | "bind"
+  | "pause"
+  | "review"
+  | "checkpoint"
+  | "claim"
+  | "reopen"
+  | "steer";
 export type RunStatus = "pending" | "running" | "completed" | "failed" | "interrupted" | "blocked" | "unverified";
 
 export interface TaskRecord {
@@ -41,6 +53,9 @@ export interface RunRecord {
   turn_id: string | null;
   status: RunStatus;
   summary: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  token_usage: string | null;
 }
 
 export interface CreateTaskInput {
@@ -108,8 +123,11 @@ export interface FinishRunInput {
   status: RunStatus;
   turnId?: string | null;
   summary?: string | null;
+  tokenUsage?: string | null;
   taskPatch?: TaskPatch;
 }
+
+export const MAX_FIX_ROUNDS = 10;
 
 const TASKS_SCHEMA = `
 CREATE TABLE tasks (
@@ -125,7 +143,7 @@ CREATE TABLE tasks (
   state TEXT NOT NULL CHECK (state IN ('ready','running','review','passed','paused','closed')),
   writer TEXT CHECK (writer IS NULL OR writer IN ('gemini','codex')),
   seq INTEGER NOT NULL DEFAULT 0,
-  fixes INTEGER NOT NULL DEFAULT 0 CHECK (fixes BETWEEN 0 AND 2),
+  fixes INTEGER NOT NULL DEFAULT 0 CHECK (fixes BETWEEN 0 AND ${MAX_FIX_ROUNDS}),
   last_turn TEXT,
   revision TEXT,
   review_kind TEXT NOT NULL DEFAULT 'pending' CHECK (review_kind IN ('pending','self','independent','human')),
@@ -135,13 +153,18 @@ CREATE TABLE tasks (
   PRIMARY KEY (repo, task)
 )`;
 
-const WORKTREE_INDEX = `
-CREATE UNIQUE INDEX IF NOT EXISTS one_active_task_per_worktree
-ON tasks(worktree) WHERE state <> 'closed'`;
+const LEGACY_DROP_INDEXES = `
+DROP INDEX IF EXISTS one_active_task_per_worktree;
+DROP INDEX IF EXISTS one_active_task_per_gemini;
+`;
 
-const GEMINI_INDEX = `
-CREATE UNIQUE INDEX IF NOT EXISTS one_active_task_per_gemini
-ON tasks(gemini_id) WHERE gemini_id IS NOT NULL AND state <> 'closed'`;
+const WORKTREE_LOOKUP_INDEX = `
+CREATE INDEX IF NOT EXISTS idx_tasks_worktree_state
+ON tasks(worktree, state)`;
+
+const GEMINI_LOOKUP_INDEX = `
+CREATE INDEX IF NOT EXISTS idx_tasks_gemini_state
+ON tasks(gemini_id, state) WHERE gemini_id IS NOT NULL`;
 
 const RUNS_SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -154,13 +177,16 @@ CREATE TABLE IF NOT EXISTS runs (
   turn_id TEXT,
   status TEXT NOT NULL,
   summary TEXT,
+  started_at TEXT,
+  finished_at TEXT,
+  token_usage TEXT,
   PRIMARY KEY (repo, task, seq),
   FOREIGN KEY (repo, task) REFERENCES tasks(repo, task)
 )`;
 
 const TASK_COLS =
   "repo, task, title, gemini_id, thread_id, project_id, worktree, branch, base_sha, state, writer, seq, fixes, last_turn, revision, review_kind, brief, evidence, sandbox_config";
-const RUN_COLS = "repo, task, seq, request_id, actor, action, turn_id, status, summary";
+const RUN_COLS = "repo, task, seq, request_id, actor, action, turn_id, status, summary, started_at, finished_at, token_usage";
 const PATCH_KEYS: ReadonlyArray<keyof TaskPatch> = [
   "title", "gemini_id", "thread_id", "project_id", "branch", "base_sha",
   "state", "writer", "fixes", "last_turn", "revision", "review_kind", "brief", "evidence", "sandbox_config",
@@ -201,6 +227,9 @@ function normalizeRunRow(raw: Record<string, unknown>): RunRecord {
     turn_id: typeof raw.turn_id === "string" ? raw.turn_id : null,
     status: String(raw.status) as RunStatus,
     summary: typeof raw.summary === "string" ? raw.summary : null,
+    started_at: typeof raw.started_at === "string" ? raw.started_at : null,
+    finished_at: typeof raw.finished_at === "string" ? raw.finished_at : null,
+    token_usage: typeof raw.token_usage === "string" ? raw.token_usage : null,
   };
 }
 
@@ -220,6 +249,8 @@ function needsMigration(db: DatabaseSync, cols: Map<string, { notnull: number }>
   if (cols.get("project_id")?.notnull === 1) return true;
   const sqlRow = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'").get() as { sql?: string } | undefined;
   if (sqlRow?.sql && /\bgemini_id\s+TEXT\s+UNIQUE\b/i.test(sqlRow.sql)) return true;
+  const fixesCheck = sqlRow?.sql?.match(/\bfixes\b[^,]*CHECK\s*\(\s*fixes\s+BETWEEN\s+0\s+AND\s+(\d+)\s*\)/i);
+  if (fixesCheck && Number(fixesCheck[1]) < MAX_FIX_ROUNDS) return true;
   return false;
 }
 
@@ -248,6 +279,53 @@ export function readTasksReadOnly(dbPath: string, task: string, canonicalRoots: 
 }
 
 /**
+ * Pure read-only lookup for all tasks ordered active/running-first, then seq desc.
+ * Never creates directories, files, or mutates SQLite.
+ */
+export function listAllTasksReadOnly(dbPath: string): TaskRecord[] {
+  if (!existsSync(dbPath)) return [];
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const cols = tableColumns(db, "tasks");
+    if (!cols.size) return [];
+    const selectList = ["repo", "task", "title", "gemini_id", "thread_id", "project_id",
+      "worktree", "branch", "base_sha", "state", "writer", "seq", "fixes",
+      "last_turn", "revision", "review_kind", "brief", "evidence", "sandbox_config"]
+      .filter((c) => cols.has(c))
+      .join(", ");
+    const orderClause = cols.has("state") && cols.has("seq")
+      ? "ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'review' THEN 1 WHEN 'paused' THEN 2 WHEN 'ready' THEN 3 WHEN 'passed' THEN 4 ELSE 5 END ASC, seq DESC"
+      : "";
+    const rows = db.prepare(`SELECT ${selectList} FROM tasks ${orderClause}`).all() as Array<Record<string, unknown>>;
+    return rows.map(normalizeTaskRow);
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Pure read-only lookup for a task's chronological run history (Baton Timeline).
+ * Never creates or mutates SQLite. Compatible with pre-timestamp schemas.
+ */
+export function listRunsReadOnly(dbPath: string, repo: string, task: string): RunRecord[] {
+  if (!existsSync(dbPath)) return [];
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const cols = tableColumns(db, "runs");
+    if (!cols.size || !cols.has("actor")) return [];
+    const selectList = ["repo", "task", "seq", "request_id", "actor", "action", "turn_id", "status", "summary", "started_at", "finished_at", "token_usage"]
+      .filter((c) => cols.has(c))
+      .join(", ");
+    const rows = db
+      .prepare(`SELECT ${selectList} FROM runs WHERE repo = ? AND task = ? ORDER BY seq ASC`)
+      .all(repo, task) as Array<Record<string, unknown>>;
+    return rows.map(normalizeRunRow);
+  } finally {
+    db.close();
+  }
+}
+
+/**
  * Pure read-only lookup for a task's latest run record. Never creates or mutates SQLite.
  */
 export function readLatestRunReadOnly(dbPath: string, repo: string, task: string): RunRecord | null {
@@ -256,8 +334,11 @@ export function readLatestRunReadOnly(dbPath: string, repo: string, task: string
   try {
     const cols = tableColumns(db, "runs");
     if (!cols.size || !cols.has("actor")) return null;
+    const selectList = ["repo", "task", "seq", "request_id", "actor", "action", "turn_id", "status", "summary", "started_at", "finished_at", "token_usage"]
+      .filter((c) => cols.has(c))
+      .join(", ");
     const row = db
-      .prepare(`SELECT ${RUN_COLS} FROM runs WHERE repo = ? AND task = ? ORDER BY seq DESC LIMIT 1`)
+      .prepare(`SELECT ${selectList} FROM runs WHERE repo = ? AND task = ? ORDER BY seq DESC LIMIT 1`)
       .get(repo, task) as Record<string, unknown> | undefined;
     return row ? normalizeRunRow(row) : null;
   } finally {
@@ -298,8 +379,8 @@ export class TaskStore {
       db.exec("BEGIN IMMEDIATE;");
       try {
         db.exec(TASKS_SCHEMA);
-        db.exec(WORKTREE_INDEX);
-        db.exec(GEMINI_INDEX);
+        db.exec(WORKTREE_LOOKUP_INDEX);
+        db.exec(GEMINI_LOOKUP_INDEX);
         db.exec(RUNS_SCHEMA);
         db.exec("COMMIT;");
       } catch (err) {
@@ -323,8 +404,8 @@ export class TaskStore {
         db.exec("DROP TABLE IF EXISTS runs;");
         db.exec("DROP TABLE tasks;");
         db.exec(TASKS_SCHEMA);
-        db.exec(WORKTREE_INDEX);
-        db.exec(GEMINI_INDEX);
+        db.exec(WORKTREE_LOOKUP_INDEX);
+        db.exec(GEMINI_LOOKUP_INDEX);
         db.exec(RUNS_SCHEMA);
 
         const insTask = db.prepare(
@@ -354,7 +435,7 @@ export class TaskStore {
         }
 
         const insRun = db.prepare(
-          `INSERT INTO runs (${RUN_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO runs (${RUN_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         );
         for (const r of existingRuns) {
           insRun.run(
@@ -367,6 +448,9 @@ export class TaskStore {
             typeof r.turn_id === "string" ? r.turn_id : null,
             String(r.status),
             typeof r.summary === "string" ? r.summary : null,
+            typeof r.started_at === "string" ? r.started_at : null,
+            typeof r.finished_at === "string" ? r.finished_at : null,
+            typeof r.token_usage === "string" ? r.token_usage : null,
           );
         }
 
@@ -387,7 +471,9 @@ export class TaskStore {
     // Ensure optional columns, runs table, and partial indexes exist without rebuilding existing v1.1 tables.
     const runsCols = tableColumns(db, "runs");
     const needSandboxCol = !cols.has("sandbox_config");
-    if (needSandboxCol || runsCols.size === 0 || !runsCols.has("actor")) {
+    const needRunExtraCols =
+      runsCols.size > 0 && (!runsCols.has("started_at") || !runsCols.has("finished_at") || !runsCols.has("token_usage"));
+    if (needSandboxCol || runsCols.size === 0 || !runsCols.has("actor") || needRunExtraCols) {
       db.exec("BEGIN IMMEDIATE;");
       try {
         if (needSandboxCol) {
@@ -395,19 +481,32 @@ export class TaskStore {
         }
         if (runsCols.size === 0) {
           db.exec(RUNS_SCHEMA);
-        } else if (!runsCols.has("actor")) {
-          db.exec("ALTER TABLE runs ADD COLUMN actor TEXT NOT NULL DEFAULT 'codex';");
+        } else {
+          if (!runsCols.has("actor")) {
+            db.exec("ALTER TABLE runs ADD COLUMN actor TEXT NOT NULL DEFAULT 'codex';");
+          }
+          if (!runsCols.has("started_at")) {
+            db.exec("ALTER TABLE runs ADD COLUMN started_at TEXT;");
+          }
+          if (!runsCols.has("finished_at")) {
+            db.exec("ALTER TABLE runs ADD COLUMN finished_at TEXT;");
+          }
+          if (!runsCols.has("token_usage")) {
+            db.exec("ALTER TABLE runs ADD COLUMN token_usage TEXT;");
+          }
         }
-        db.exec(WORKTREE_INDEX);
-        db.exec(GEMINI_INDEX);
+        db.exec(LEGACY_DROP_INDEXES);
+        db.exec(WORKTREE_LOOKUP_INDEX);
+        db.exec(GEMINI_LOOKUP_INDEX);
         db.exec("COMMIT;");
       } catch (err) {
         db.exec("ROLLBACK;");
         throw err;
       }
     } else {
-      db.exec(WORKTREE_INDEX);
-      db.exec(GEMINI_INDEX);
+      db.exec(LEGACY_DROP_INDEXES);
+      db.exec(WORKTREE_LOOKUP_INDEX);
+      db.exec(GEMINI_LOOKUP_INDEX);
     }
   }
 
@@ -459,18 +558,26 @@ export class TaskStore {
     return rows.filter((r) => canonicalRoots.has(String(r.worktree))).map(normalizeTaskRow);
   }
 
+  listActiveTasksByWorktree(worktree: string): TaskRecord[] {
+    const rows = this.db
+      .prepare(`SELECT ${TASK_COLS} FROM tasks WHERE worktree = ? AND state <> 'closed' ORDER BY seq DESC`)
+      .all(worktree) as Array<Record<string, unknown>>;
+    return rows.map(normalizeTaskRow);
+  }
+
+  listActiveTasksByGeminiId(geminiId: string): TaskRecord[] {
+    const rows = this.db
+      .prepare(`SELECT ${TASK_COLS} FROM tasks WHERE gemini_id = ? AND state <> 'closed' ORDER BY seq DESC`)
+      .all(geminiId) as Array<Record<string, unknown>>;
+    return rows.map(normalizeTaskRow);
+  }
+
   findActiveTaskByWorktree(worktree: string): TaskRecord | null {
-    const row = this.db
-      .prepare(`SELECT ${TASK_COLS} FROM tasks WHERE worktree = ? AND state <> 'closed'`)
-      .get(worktree) as Record<string, unknown> | undefined;
-    return row ? normalizeTaskRow(row) : null;
+    return this.listActiveTasksByWorktree(worktree)[0] ?? null;
   }
 
   findTaskByGeminiId(geminiId: string): TaskRecord | null {
-    const row = this.db
-      .prepare(`SELECT ${TASK_COLS} FROM tasks WHERE gemini_id = ? AND state <> 'closed'`)
-      .get(geminiId) as Record<string, unknown> | undefined;
-    return row ? normalizeTaskRow(row) : null;
+    return this.listActiveTasksByGeminiId(geminiId)[0] ?? null;
   }
 
   findProjectIdForRepo(repo: string): string | null {
@@ -482,9 +589,9 @@ export class TaskStore {
 
   createTask(input: CreateTaskInput): TaskRecord {
     return this.inTx(() => {
-      const active = this.findActiveTaskByWorktree(input.worktree);
-      if (active) {
-        throw Error(`工作目录已被未关闭任务 ${active.task} 占用，请使用独立 worktree 或先关闭原任务。`);
+      const dup = this.getTask(input.repo, input.task);
+      if (dup) {
+        throw Error(`任务 ${input.task} 已存在（状态=${dup.state}，seq=${dup.seq}），请使用新任务号或续接原任务。`);
       }
       this.db.prepare(
         `INSERT INTO tasks (${TASK_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)`,
@@ -562,8 +669,8 @@ export class TaskStore {
       }
 
       this.db
-        .prepare(`INSERT INTO runs (${RUN_COLS}) VALUES (?, ?, ?, ?, ?, ?, NULL, 'pending', NULL)`)
-        .run(input.repo, input.task, nextSeq, input.requestId, input.actor, input.action);
+        .prepare(`INSERT INTO runs (${RUN_COLS}) VALUES (?, ?, ?, ?, ?, ?, NULL, 'pending', NULL, ?, NULL, NULL)`)
+        .run(input.repo, input.task, nextSeq, input.requestId, input.actor, input.action, new Date().toISOString());
 
       const run = this.getRun(input.repo, input.task, nextSeq)!;
       const task = this.getTask(input.repo, input.task)!;
@@ -596,9 +703,18 @@ export class TaskStore {
     return this.inTx(() => {
       const updated = this.db
         .prepare(
-          "UPDATE runs SET status = ?, turn_id = COALESCE(?, turn_id), summary = COALESCE(?, summary) WHERE repo = ? AND task = ? AND seq = ?",
+          "UPDATE runs SET status = ?, turn_id = COALESCE(?, turn_id), summary = COALESCE(?, summary), finished_at = COALESCE(finished_at, ?), token_usage = COALESCE(?, token_usage) WHERE repo = ? AND task = ? AND seq = ?",
         )
-        .run(input.status, input.turnId ?? null, input.summary ?? null, input.repo, input.task, input.seq).changes;
+        .run(
+          input.status,
+          input.turnId ?? null,
+          input.summary ?? null,
+          new Date().toISOString(),
+          input.tokenUsage ?? null,
+          input.repo,
+          input.task,
+          input.seq,
+        ).changes;
       if (Number(updated) !== 1) {
         throw Error(`未找到可更新的执行记录（seq=${input.seq}）。`);
       }
@@ -641,6 +757,30 @@ export class TaskStore {
       const changed = this.db
         .prepare(`UPDATE tasks SET ${sets.join(", ")} WHERE repo = ? AND task = ? AND seq = ?`)
         .run(...values).changes;
+      if (Number(changed) !== 1) {
+        throw Error("任务状态并发冲突，请刷新后重试。");
+      }
+      return this.getTask(repo, task)!;
+    });
+  }
+
+  /**
+   * Rebinds a running task's gemini_id to a new conversation WITHOUT bumping seq,
+   * so the in-flight hosted turn's finishRun(seq) still converges cleanly.
+   */
+  rebindGeminiIdWhileRunning(repo: string, task: string, expectedSeq: number, newGeminiId: string): TaskRecord {
+    return this.inTx(() => {
+      const cur = this.getTask(repo, task);
+      if (!cur) throw Error(`未找到任务 ${task}。`);
+      if (cur.seq !== expectedSeq) {
+        throw Error(`任务序号已变化（期望 ${expectedSeq}，当前 ${cur.seq}，状态 ${cur.state}），请先刷新状态。`);
+      }
+      if (cur.state !== "running") {
+        throw Error(`任务 ${task} 当前不在运行中（状态 ${cur.state}），请使用常规换绑流程。`);
+      }
+      const changed = this.db
+        .prepare("UPDATE tasks SET gemini_id = ? WHERE repo = ? AND task = ? AND seq = ? AND state = 'running'")
+        .run(newGeminiId, repo, task, expectedSeq).changes;
       if (Number(changed) !== 1) {
         throw Error("任务状态并发冲突，请刷新后重试。");
       }

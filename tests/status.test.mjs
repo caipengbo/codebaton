@@ -15,8 +15,11 @@ const name='mcp_codebaton_rpc_task_status';
 const hook=input=>JSON.parse(execFileSync(process.execPath,[hookFile],{input:typeof input==='string'?input:JSON.stringify(input)}));
 test('native hook overwrites only context and accepts top-level fallback',()=>{
  const event={hookEventName:'PreToolUse',toolCall:{name,args:{bridgeContext:'forged'}},conversationId:randomUUID(),workspacePaths:[root],lastUserInput:'private'};
- assert(new RegExp(JSON.parse(readFileSync(join(root,'hooks.json'))).codebaton.PreToolUse[0].matcher).test(name));
+ const matcher=new RegExp(JSON.parse(readFileSync(join(root,'hooks.json'))).codebaton.PreToolUse[0].matcher);
+ assert(matcher.test(name));
+ assert(matcher.test('mcp_codebaton_rpc_open_codex_panel'));
  assert.deepEqual(hook(event),{overwrite:{bridgeContext:{conversationId:event.conversationId,workspacePaths:[root]}}});
+ assert.deepEqual(hook({...event,toolCall:{name:'mcp_codebaton_rpc_open_codex_panel'}}),{overwrite:{bridgeContext:{conversationId:event.conversationId,workspacePaths:[root]}}});
  assert.deepEqual(hook({...event,toolCall:{name:'other'}}),{});
  assert.equal(hook({...event,workspacePaths:[]}).decision,'deny');
  assert.equal(hook('{').decision,'deny');
@@ -78,6 +81,7 @@ test('CodeBaton identity matches the plugin, MCP bundle and Codex client', async
  assert.equal(rpc.tools.task_run.eager,true);
  assert.equal(rpc.tools.task_pause.eager,true);
  assert.equal(rpc.tools.task_review.eager,true);
+ assert.equal(rpc.tools.open_codex_panel.eager,true);
  assert.equal(name,`mcp_${plugin.name}_rpc_task_status`);
  assert.deepEqual(rpc.args,['${PLUGIN_ROOT}/scripts/codebaton.mjs']);
  const { Client }=await import('@modelcontextprotocol/sdk/client/index.js');
@@ -92,7 +96,40 @@ test('CodeBaton identity matches the plugin, MCP bundle and Codex client', async
    });
    await client.connect(transport);
    assert.equal(client.getServerVersion().name,plugin.name);
-   assert.deepEqual((await client.listTools()).tools.map(x=>x.name),['task_status','task_run','task_pause','task_review']);
+   const listedTools=(await client.listTools()).tools;
+   assert.deepEqual(listedTools.map(x=>x.name),[
+     'task_status','task_run','task_pause','task_review',
+     'open_codex_panel','app_panel_tasks','app_panel_detail','app_pause_task',
+     'app_steer_task','app_close_task','app_reconcile_task','app_panel_file_diff',
+   ]);
+   const panelTool=listedTools.find(x=>x.name==='open_codex_panel');
+   assert.equal(panelTool._meta?.ui?.resourceUri,'ui://codebaton/panel.html');
+   assert.deepEqual(panelTool._meta?.['com.google.antigravity/ui']?.entrypoints,[{type:'aux_pane',title:'CodeBaton'}]);
+   for(const appToolName of [
+     'app_panel_tasks','app_panel_detail','app_pause_task',
+     'app_steer_task','app_close_task','app_reconcile_task','app_panel_file_diff',
+   ]){
+     const tool=listedTools.find(x=>x.name===appToolName);
+     assert.deepEqual(tool._meta?.ui?.visibility,['app']);
+   }
+   const resources=(await client.listResources()).resources;
+   const panelRes=resources.find(r=>r.uri==='ui://codebaton/panel.html');
+   assert(panelRes,'panel resource registered');
+   assert.equal(panelRes.mimeType,'text/html;profile=mcp-app');
+   const readRes=await client.readResource({uri:'ui://codebaton/panel.html'});
+   assert.equal(readRes.contents.length,1);
+   assert.equal(readRes.contents[0].mimeType,'text/html;profile=mcp-app');
+   const html=readRes.contents[0].text;
+   assert(html.length>1000 && Buffer.byteLength(html,'utf8')<10*1024*1024);
+   assert(html.includes('ui/initialize'));
+   assert(html.includes('com.google.antigravity/toggle-aux-pane'));
+   assert.equal((html.match(/<\/script>/gi)||[]).length,1);
+   assert.equal(/<script[^>]+src=/i.test(html),false);
+   assert.equal(/<link[^>]+href=/i.test(html),false);
+   const emptyPanel=await client.callTool({name:'open_codex_panel',arguments:{}});
+   assert.equal(emptyPanel.structuredContent?.empty,true);
+   assert.deepEqual(emptyPanel.structuredContent?.tasks,[]);
+   assert(!existsSync(join(dir,'bridge.sqlite')));
    const conversationId=randomUUID();
    const event={hookEventName:'PreToolUse',toolCall:{name},conversationId,workspacePaths:[dir]};
    const res=await client.callTool({name:'task_status',arguments:{task:'P0',...hook(event).overwrite}});

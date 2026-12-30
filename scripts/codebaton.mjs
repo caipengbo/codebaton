@@ -2985,7 +2985,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve2.call(this, root, ref);
+      let _sch = resolve3.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a = root.localRefs) === null || _a === void 0 ? void 0 : _a[ref];
         const { schemaId } = this.opts;
@@ -3012,7 +3012,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve2(root, ref) {
+    function resolve3(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -3876,7 +3876,7 @@ var require_fast_uri = __commonJS({
       }
       return uri;
     }
-    function resolve2(baseURI, relativeURI, options) {
+    function resolve3(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -4267,7 +4267,7 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize,
-      resolve: resolve2,
+      resolve: resolve3,
       resolveComponent,
       equal,
       serialize,
@@ -7257,7 +7257,9 @@ var require_dist = __commonJS({
 });
 
 // src/index.ts
-import { join as join4 } from "node:path";
+import { existsSync as existsSync5, readFileSync as readFileSync2 } from "node:fs";
+import { dirname as dirname4, join as join4, resolve as resolve2 } from "node:path";
+import { fileURLToPath } from "node:url";
 
 // node_modules/zod/v3/external.js
 var external_exports = {};
@@ -19433,7 +19435,7 @@ var Protocol = class {
           return;
         }
         const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-        await new Promise((resolve2) => setTimeout(resolve2, pollInterval));
+        await new Promise((resolve3) => setTimeout(resolve3, pollInterval));
         options?.signal?.throwIfAborted();
       }
     } catch (error2) {
@@ -19450,7 +19452,7 @@ var Protocol = class {
    */
   request(request, resultSchema, options) {
     const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
-    return new Promise((resolve2, reject) => {
+    return new Promise((resolve3, reject) => {
       const earlyReject = (error2) => {
         reject(error2);
       };
@@ -19528,7 +19530,7 @@ var Protocol = class {
           if (!parseResult.success) {
             reject(parseResult.error);
           } else {
-            resolve2(parseResult.data);
+            resolve3(parseResult.data);
           }
         } catch (error2) {
           reject(error2);
@@ -19790,12 +19792,12 @@ var Protocol = class {
       }
     } catch {
     }
-    return new Promise((resolve2, reject) => {
+    return new Promise((resolve3, reject) => {
       if (signal.aborted) {
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
         return;
       }
-      const timeoutId = setTimeout(resolve2, interval);
+      const timeoutId = setTimeout(resolve3, interval);
       signal.addEventListener("abort", () => {
         clearTimeout(timeoutId);
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
@@ -20935,7 +20937,7 @@ var McpServer = class {
     let task = createTaskResult.task;
     const pollInterval = task.pollInterval ?? 5e3;
     while (task.status !== "completed" && task.status !== "failed" && task.status !== "cancelled") {
-      await new Promise((resolve2) => setTimeout(resolve2, pollInterval));
+      await new Promise((resolve3) => setTimeout(resolve3, pollInterval));
       const updatedTask = await extra.taskStore.getTask(taskId);
       if (!updatedTask) {
         throw new McpError(ErrorCode.InternalError, `Task ${taskId} not found during polling`);
@@ -21599,12 +21601,12 @@ var StdioServerTransport = class {
     this.onclose?.();
   }
   send(message) {
-    return new Promise((resolve2) => {
+    return new Promise((resolve3) => {
       const json = serializeMessage(message);
       if (this._stdout.write(json)) {
-        resolve2();
+        resolve3();
       } else {
-        this._stdout.once("drain", resolve2);
+        this._stdout.once("drain", resolve3);
       }
     });
   }
@@ -21848,12 +21850,12 @@ var CodexAppServerClient = class {
   }
   sendRequestRaw(method, params) {
     const id = this.nextId++;
-    return new Promise((resolve2, reject) => {
+    return new Promise((resolve3, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`codex RPC ${method} timed out after ${this.config.rpcTimeoutMs}ms`));
       }, this.config.rpcTimeoutMs);
-      this.pending.set(id, { method, resolve: resolve2, reject, timer });
+      this.pending.set(id, { method, resolve: resolve3, reject, timer });
       try {
         this.sendRaw({ jsonrpc: "2.0", id, method, params });
       } catch (err) {
@@ -21885,14 +21887,14 @@ var CodexAppServerClient = class {
     const proc = this.proc;
     this.proc = null;
     if (!proc || proc.killed) return;
-    await new Promise((resolve2) => {
+    await new Promise((resolve3) => {
       const timer = setTimeout(() => {
         proc.kill("SIGTERM");
-        resolve2();
+        resolve3();
       }, 2e3);
       proc.once("exit", () => {
         clearTimeout(timer);
-        resolve2();
+        resolve3();
       });
       proc.stdin.end();
     });
@@ -21988,7 +21990,7 @@ function loadConfig() {
     codexBin: process.env.AGY_CODEX_BIN?.trim() || paths.find((p) => existsSync(p)) || "codex",
     clientName: "codebaton",
     clientTitle: "CodeBaton",
-    clientVersion: "0.1.1",
+    clientVersion: "0.2.0",
     idleTtlMs: 3e4,
     rpcTimeoutMs: 2e4
   };
@@ -22004,13 +22006,18 @@ import { setTimeout as sleep2 } from "node:timers/promises";
 // src/git.ts
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync as existsSync2, lstatSync, openSync, readdirSync, readlinkSync, readSync, realpathSync } from "node:fs";
+import { closeSync, existsSync as existsSync2, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync } from "node:fs";
 import { basename, dirname, join as join2, relative, resolve } from "node:path";
 var MAX_BUFFER = 32 * 1024 * 1024;
 var MAX_WALK_FILES = 2e3;
 var MAX_WALK_BYTES = 64 * 1024 * 1024;
 var MAX_SINGLE_UNTRACKED_BYTES = 16 * 1024 * 1024;
 var CHUNK_SIZE = 64 * 1024;
+var MAX_DIFF_FILES = 100;
+var MAX_DIFF_PREVIEW_FILES = 30;
+var MAX_PER_FILE_DIFF_CHARS = 4e3;
+var MAX_TOTAL_DIFF_CHARS = 48e3;
+var MAX_UNTRACKED_PREVIEW_BYTES = 64 * 1024;
 var PRIVATE_STATE_FILES = /* @__PURE__ */ new Set(["bridge.sqlite", "bridge.sqlite-wal", "bridge.sqlite-shm"]);
 var WALK_SKIP_DIRS = /* @__PURE__ */ new Set([
   ".git",
@@ -22290,15 +22297,472 @@ function computeRevision(worktree, baseSha, extraPaths = []) {
     };
   }
 }
+function hasValidCommit(worktree, ref) {
+  if (!ref) return false;
+  try {
+    execFileSync("git", ["cat-file", "-e", `${ref}^{commit}`], {
+      cwd: worktree,
+      stdio: ["ignore", "ignore", "ignore"]
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+function parseNameStatusZ(raw) {
+  const map = /* @__PURE__ */ new Map();
+  const tokens = raw.split("\0");
+  for (let i = 0; i < tokens.length; i++) {
+    const code = tokens[i];
+    if (!code) continue;
+    if (code.startsWith("R") || code.startsWith("C")) {
+      i++;
+      const newPath = tokens[++i];
+      if (newPath) map.set(newPath, code[0]);
+    } else {
+      const filePath = tokens[++i];
+      if (filePath) map.set(filePath, code[0]);
+    }
+  }
+  return map;
+}
+function parseNumstatZ(raw) {
+  const result = [];
+  const tokens = raw.split("\0");
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (!token) continue;
+    const parts = token.split("	");
+    if (parts.length < 3) continue;
+    const added = parts[0] === "-" ? null : Number.parseInt(parts[0], 10);
+    const deleted = parts[1] === "-" ? null : Number.parseInt(parts[1], 10);
+    let filePath = parts.slice(2).join("	");
+    if (!filePath) {
+      i++;
+      filePath = tokens[++i] ?? "";
+    }
+    if (!filePath || isPluginPrivatePath(filePath)) continue;
+    result.push({
+      path: filePath,
+      added: Number.isFinite(added) ? added : null,
+      deleted: Number.isFinite(deleted) ? deleted : null
+    });
+  }
+  return result;
+}
+function splitUnifiedDiffByFile(rawDiff) {
+  const byPath = /* @__PURE__ */ new Map();
+  if (!rawDiff.trim()) return byPath;
+  const chunks = rawDiff.split(/(?=^diff --git )/m);
+  for (const chunk of chunks) {
+    if (!chunk.startsWith("diff --git ")) continue;
+    const lines = chunk.split("\n");
+    let target = null;
+    for (let i = 1; i < Math.min(lines.length, 10); i++) {
+      const line = lines[i];
+      if (line.startsWith("+++ b/")) {
+        target = line.slice(6);
+        break;
+      }
+      if (line.startsWith("rename to ")) {
+        target = line.slice(10);
+        break;
+      }
+      if (line.startsWith("+++ /dev/null")) {
+        const prev = lines[i - 1] ?? "";
+        if (prev.startsWith("--- a/")) {
+          target = prev.slice(6);
+          break;
+        }
+      }
+    }
+    if (!target) {
+      const m = /^diff --git a\/.+ b\/(.+)$/.exec(lines[0] ?? "");
+      if (m?.[1]) target = m[1];
+    }
+    if (target) byPath.set(target, chunk.trimEnd());
+  }
+  return byPath;
+}
+function collectSingleRepoDiff(worktree, baseRef, budget, extraRootLabel, pathspecSub) {
+  const pathspec = pathspecSub ? ["--", pathspecSub] : [];
+  const diffRefArgs = baseRef ? [baseRef] : [];
+  const nameStatusRaw = runGit(worktree, ["-c", "core.quotePath=false", "diff", "--name-status", "-z", ...diffRefArgs, ...pathspec]).toString("utf8");
+  const numstatRaw = runGit(worktree, ["-c", "core.quotePath=false", "diff", "--numstat", "-z", ...diffRefArgs, ...pathspec]).toString("utf8");
+  const statusMap = parseNameStatusZ(nameStatusRaw);
+  const trackedStats = parseNumstatZ(numstatRaw);
+  if (!baseRef) {
+    const stagedStatusRaw = runGit(worktree, ["-c", "core.quotePath=false", "diff", "--cached", "--name-status", "-z", ...pathspec]).toString("utf8");
+    const stagedNumstatRaw = runGit(worktree, ["-c", "core.quotePath=false", "diff", "--cached", "--numstat", "-z", ...pathspec]).toString("utf8");
+    const seen = new Set(trackedStats.map((s) => s.path));
+    for (const [p, st] of parseNameStatusZ(stagedStatusRaw)) {
+      if (!statusMap.has(p)) statusMap.set(p, st);
+    }
+    for (const s of parseNumstatZ(stagedNumstatRaw)) {
+      if (!seen.has(s.path)) {
+        trackedStats.push(s);
+        seen.add(s.path);
+      }
+    }
+  }
+  const untrackedRaw = runGit(worktree, ["ls-files", "--others", "--exclude-standard", "-z", ...pathspec]).toString("utf8");
+  const untrackedPaths = untrackedRaw.split("\0").filter((p) => p.length > 0 && !isPluginPrivatePath(p)).sort();
+  const totalCount = trackedStats.length + untrackedPaths.length;
+  const truncatedFiles = Math.max(0, totalCount - MAX_DIFF_FILES);
+  const previewTargets = [];
+  for (const s of trackedStats) {
+    if (s.added === null && s.deleted === null) continue;
+    if (budget.previewCount + previewTargets.length >= MAX_DIFF_PREVIEW_FILES) break;
+    previewTargets.push(s.path);
+  }
+  let unifiedByPath = /* @__PURE__ */ new Map();
+  if (previewTargets.length > 0 && budget.remainingDiffChars > 0) {
+    try {
+      const rawDiff = runGit(worktree, [
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "--no-ext-diff",
+        "--no-color",
+        "-U3",
+        ...diffRefArgs,
+        "--",
+        ...previewTargets
+      ]).toString("utf8");
+      unifiedByPath = splitUnifiedDiffByFile(rawDiff);
+    } catch {
+    }
+  }
+  const files = [];
+  let totalAdded = 0;
+  let totalDeleted = 0;
+  for (const s of trackedStats) {
+    if (files.length >= MAX_DIFF_FILES) break;
+    if (typeof s.added === "number") totalAdded += s.added;
+    if (typeof s.deleted === "number") totalDeleted += s.deleted;
+    let diffPreview = null;
+    let truncated = false;
+    const rawChunk = unifiedByPath.get(s.path);
+    if (rawChunk && budget.remainingDiffChars > 0 && budget.previewCount < MAX_DIFF_PREVIEW_FILES) {
+      const cap = Math.min(MAX_PER_FILE_DIFF_CHARS, budget.remainingDiffChars);
+      if (rawChunk.length > cap) {
+        diffPreview = `${rawChunk.slice(0, cap)}
+\u2026[\u5DEE\u5F02\u5DF2\u622A\u65AD\uFF0C\u5B8C\u6574 diff \u8BF7\u70B9\u51FB\u6587\u4EF6\u6216\u7528 git diff \u67E5\u770B]`;
+        truncated = true;
+      } else {
+        diffPreview = rawChunk;
+      }
+      budget.remainingDiffChars -= diffPreview.length;
+      budget.previewCount++;
+    }
+    files.push({
+      path: extraRootLabel ? `[${extraRootLabel}] ${s.path}` : s.path,
+      absPath: join2(worktree, s.path),
+      status: statusMap.get(s.path) ?? "M",
+      added: s.added,
+      deleted: s.deleted,
+      diffPreview,
+      ...truncated ? { truncated: true } : {},
+      ...extraRootLabel ? { extraRoot: extraRootLabel } : {}
+    });
+  }
+  for (const rel of untrackedPaths) {
+    if (files.length >= MAX_DIFF_FILES) break;
+    const full = join2(worktree, rel);
+    let added = null;
+    let diffPreview = null;
+    let truncated = false;
+    try {
+      const st = lstatSync(full);
+      if (st.isFile() && st.size <= MAX_UNTRACKED_PREVIEW_BYTES) {
+        const buf = readFileSync(full);
+        if (!buf.includes(0)) {
+          const text = buf.toString("utf8");
+          const lines = text.length === 0 ? [] : text.replace(/\n$/, "").split("\n");
+          added = lines.length;
+          totalAdded += added;
+          if (budget.remainingDiffChars > 0 && budget.previewCount < MAX_DIFF_PREVIEW_FILES && lines.length > 0) {
+            const formatted = `--- /dev/null
++++ b/${rel}
+@@ -0,0 +1,${lines.length} @@
+${lines.map((l) => `+${l}`).join("\n")}`;
+            const cap = Math.min(MAX_PER_FILE_DIFF_CHARS, budget.remainingDiffChars);
+            if (formatted.length > cap) {
+              diffPreview = `${formatted.slice(0, cap)}
+\u2026[\u65B0\u6587\u4EF6\u9884\u89C8\u5DF2\u622A\u65AD\uFF0C\u70B9\u51FB\u6587\u4EF6\u540D\u6253\u5F00\u5B8C\u6574\u6587\u4EF6]`;
+              truncated = true;
+            } else {
+              diffPreview = formatted;
+            }
+            budget.remainingDiffChars -= diffPreview.length;
+            budget.previewCount++;
+          }
+        }
+      }
+    } catch {
+    }
+    files.push({
+      path: extraRootLabel ? `[${extraRootLabel}] ${rel}` : rel,
+      absPath: full,
+      status: "U",
+      added,
+      deleted: 0,
+      diffPreview,
+      ...truncated ? { truncated: true } : {},
+      ...extraRootLabel ? { extraRoot: extraRootLabel } : {}
+    });
+  }
+  return { files, totalAdded, totalDeleted, truncatedFiles };
+}
+function collectWorkspaceDiffSummary(worktree, baseSha, extraPaths = []) {
+  try {
+    if (!existsSync2(worktree)) {
+      return {
+        isGit: false,
+        branch: "",
+        baseSha,
+        headSha: "",
+        files: [],
+        totalAdded: 0,
+        totalDeleted: 0,
+        truncatedFiles: 0,
+        diffError: `\u5DE5\u4F5C\u76EE\u5F55\u4E0D\u5B58\u5728\uFF1A${worktree}`
+      };
+    }
+    const info = inspectWorkspace(worktree);
+    if (!info.isGit) {
+      return {
+        isGit: false,
+        branch: "",
+        baseSha,
+        headSha: "",
+        files: [],
+        totalAdded: 0,
+        totalDeleted: 0,
+        truncatedFiles: 0
+      };
+    }
+    const baseRef = hasValidCommit(info.worktree, baseSha) ? baseSha : hasValidCommit(info.worktree, info.headSha) ? "HEAD" : null;
+    const budget = { remainingDiffChars: MAX_TOTAL_DIFF_CHARS, previewCount: 0 };
+    const primary = collectSingleRepoDiff(info.worktree, baseRef, budget);
+    const files = [...primary.files];
+    let totalAdded = primary.totalAdded;
+    let totalDeleted = primary.totalDeleted;
+    let truncatedFiles = primary.truncatedFiles;
+    const normalizedExtras = [
+      ...new Set(
+        extraPaths.filter((p) => existsSync2(p)).map((p) => realpathSync(p))
+      )
+    ].filter((p) => p !== info.worktree).sort();
+    for (const extra of normalizedExtras) {
+      if (files.length >= MAX_DIFF_FILES) break;
+      try {
+        const extraInfo = inspectWorkspace(extra);
+        if (!extraInfo.isGit || isGitIgnored(extraInfo.worktree, extra)) {
+          const extraLabel = basename(extra);
+          const collected = [];
+          const walkExtra = (dir, relBase) => {
+            if (collected.length >= 40) return;
+            const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+            for (const ent of entries) {
+              if (collected.length >= 40) break;
+              if (WALK_SKIP_DIRS.has(ent.name) || PRIVATE_STATE_FILES.has(ent.name)) continue;
+              const rel = relBase ? `${relBase}/${ent.name}` : ent.name;
+              if (isPluginPrivatePath(rel)) continue;
+              const full = join2(dir, ent.name);
+              const st = lstatSync(full);
+              if (st.isDirectory()) {
+                walkExtra(full, rel);
+              } else if (st.isFile()) {
+                collected.push({ rel, full, mtimeMs: st.mtimeMs, size: st.size });
+              }
+            }
+          };
+          walkExtra(extra, "");
+          collected.sort((a, b) => b.mtimeMs - a.mtimeMs);
+          for (const item of collected) {
+            if (files.length >= MAX_DIFF_FILES) {
+              truncatedFiles++;
+              break;
+            }
+            let added = null;
+            let diffPreview = null;
+            let truncated = false;
+            try {
+              if (item.size <= MAX_UNTRACKED_PREVIEW_BYTES) {
+                const buf = readFileSync(item.full);
+                if (!buf.includes(0)) {
+                  const text = buf.toString("utf8");
+                  const lines = text.length === 0 ? [] : text.replace(/\n$/, "").split("\n");
+                  added = lines.length;
+                  totalAdded += added;
+                  if (budget.remainingDiffChars > 0 && budget.previewCount < MAX_DIFF_PREVIEW_FILES && lines.length > 0) {
+                    const formatted = `--- ${item.rel}
+${lines.map((l) => `+${l}`).join("\n")}`;
+                    const cap = Math.min(MAX_PER_FILE_DIFF_CHARS, budget.remainingDiffChars);
+                    if (formatted.length > cap) {
+                      diffPreview = `${formatted.slice(0, cap)}
+\u2026[\u6587\u4EF6\u9884\u89C8\u5DF2\u622A\u65AD\uFF0C\u53EF\u70B9\u51FB\u52A0\u8F7D\u5B8C\u6574\u5185\u5BB9\u6216\u76F4\u63A5\u6253\u5F00\u539F\u6587\u4EF6]`;
+                      truncated = true;
+                    } else {
+                      diffPreview = formatted;
+                    }
+                    budget.remainingDiffChars -= diffPreview.length;
+                    budget.previewCount++;
+                  }
+                }
+              }
+            } catch {
+            }
+            files.push({
+              path: `[${extraLabel}] ${item.rel}`,
+              absPath: item.full,
+              status: "F",
+              added,
+              deleted: 0,
+              diffPreview,
+              ...truncated ? { truncated: true } : {},
+              extraRoot: extraLabel
+            });
+          }
+          continue;
+        }
+        const relSub = relative(extraInfo.worktree, extra);
+        const extraRef = hasValidCommit(extraInfo.worktree, extraInfo.headSha) ? "HEAD" : null;
+        const sub = collectSingleRepoDiff(
+          extraInfo.worktree,
+          extraRef,
+          budget,
+          basename(extra),
+          relSub || void 0
+        );
+        for (const f of sub.files) {
+          if (files.length >= MAX_DIFF_FILES) {
+            truncatedFiles++;
+            break;
+          }
+          files.push(f);
+        }
+        totalAdded += sub.totalAdded;
+        totalDeleted += sub.totalDeleted;
+        truncatedFiles += sub.truncatedFiles;
+      } catch {
+      }
+    }
+    return {
+      isGit: true,
+      branch: info.branch,
+      baseSha,
+      headSha: info.headSha,
+      files,
+      totalAdded,
+      totalDeleted,
+      truncatedFiles
+    };
+  } catch (err) {
+    return {
+      isGit: false,
+      branch: "",
+      baseSha,
+      headSha: "",
+      files: [],
+      totalAdded: 0,
+      totalDeleted: 0,
+      truncatedFiles: 0,
+      diffError: err instanceof Error ? err.message : String(err)
+    };
+  }
+}
+var MAX_FULL_FILE_DIFF_CHARS = 12e4;
+function isPathInsideRoot(target, rootDir) {
+  const rel = relative(rootDir, target);
+  return rel === "" || !rel.startsWith("..") && !rel.startsWith("/");
+}
+function readFullFileDiff(worktree, baseSha, absPath, extraPaths = []) {
+  try {
+    const primaryRoot = existsSync2(worktree) ? realpathSync(worktree) : null;
+    if (!primaryRoot) return { ok: false, reason: `\u5DE5\u4F5C\u76EE\u5F55\u4E0D\u5B58\u5728\uFF1A${worktree}` };
+    const allowedRoots = [primaryRoot];
+    for (const p of extraPaths) {
+      if (existsSync2(p)) {
+        const canon = realpathSync(p);
+        if (!allowedRoots.includes(canon)) allowedRoots.push(canon);
+      }
+    }
+    let targetCanon;
+    if (existsSync2(absPath)) {
+      targetCanon = realpathSync(absPath);
+    } else {
+      const parent = dirname(absPath);
+      if (!existsSync2(parent)) return { ok: false, reason: `\u6587\u4EF6\u6216\u4E0A\u7EA7\u76EE\u5F55\u4E0D\u5B58\u5728\uFF1A${absPath}` };
+      targetCanon = join2(realpathSync(parent), basename(absPath));
+    }
+    const matchedRoot = allowedRoots.filter((r) => isPathInsideRoot(targetCanon, r)).sort((a, b) => b.length - a.length)[0];
+    if (!matchedRoot) {
+      return { ok: false, reason: "\u76EE\u6807\u6587\u4EF6\u4E0D\u5728\u5F53\u524D\u4EFB\u52A1\u6388\u6743\u7684\u5DE5\u4F5C\u76EE\u5F55\u6216 extraWritablePaths \u8303\u56F4\u5185\u3002" };
+    }
+    const rootInfo = inspectWorkspace(matchedRoot);
+    const isGitTrackedRoot = rootInfo.isGit && (matchedRoot === primaryRoot || !isGitIgnored(rootInfo.worktree, matchedRoot));
+    if (isGitTrackedRoot) {
+      const rel = relative(rootInfo.worktree, targetCanon);
+      const baseRef = matchedRoot === primaryRoot ? hasValidCommit(rootInfo.worktree, baseSha) ? baseSha : hasValidCommit(rootInfo.worktree, rootInfo.headSha) ? "HEAD" : null : hasValidCommit(rootInfo.worktree, rootInfo.headSha) ? "HEAD" : null;
+      const diffArgs = ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-color", "-U3"];
+      if (baseRef) diffArgs.push(baseRef);
+      diffArgs.push("--", rel);
+      const rawDiff = runGit(rootInfo.worktree, diffArgs).toString("utf8").trimEnd();
+      if (rawDiff) {
+        const truncated2 = rawDiff.length > MAX_FULL_FILE_DIFF_CHARS;
+        return {
+          ok: true,
+          diff: truncated2 ? `${rawDiff.slice(0, MAX_FULL_FILE_DIFF_CHARS)}
+\u2026[\u8D85\u8FC7 120KB \u4E0A\u9650\u5DF2\u622A\u65AD\uFF0C\u8BF7\u70B9\u51FB\u6587\u4EF6\u540D\u6253\u5F00\u539F\u6587\u4EF6]` : rawDiff,
+          truncated: truncated2
+        };
+      }
+    }
+    if (!existsSync2(targetCanon)) {
+      return { ok: false, reason: "\u672A\u627E\u5230\u8BE5\u6587\u4EF6\u7684 Git \u5DEE\u5F02\uFF0C\u4E14\u78C1\u76D8\u4E0A\u6587\u4EF6\u5DF2\u5220\u9664\u3002" };
+    }
+    const st = lstatSync(targetCanon);
+    if (!st.isFile()) return { ok: false, reason: "\u76EE\u6807\u8DEF\u5F84\u4E0D\u662F\u666E\u901A\u6587\u4EF6\u3002" };
+    if (st.size > 512 * 1024) {
+      return { ok: false, reason: `\u6587\u4EF6\u4F53\u79EF\u8F83\u5927\uFF08${Math.round(st.size / 1024)}KB\uFF09\uFF0C\u8BF7\u76F4\u63A5\u70B9\u51FB\u6587\u4EF6\u540D\u5728\u4FA7\u680F\u6253\u5F00\u67E5\u770B\u3002` };
+    }
+    const buf = readFileSync(targetCanon);
+    if (buf.includes(0)) {
+      return { ok: false, reason: "\u4E8C\u8FDB\u5236\u6587\u4EF6\u65E0\u6CD5\u4EE5\u6587\u672C Diff \u9884\u89C8\u3002" };
+    }
+    const text = buf.toString("utf8");
+    const lines = text.length === 0 ? [] : text.replace(/\n$/, "").split("\n");
+    const formatted = `--- ${relative(matchedRoot, targetCanon) || basename(targetCanon)}
+${lines.map((l) => `+${l}`).join("\n")}`;
+    const truncated = formatted.length > MAX_FULL_FILE_DIFF_CHARS;
+    return {
+      ok: true,
+      diff: truncated ? `${formatted.slice(0, MAX_FULL_FILE_DIFF_CHARS)}
+\u2026[\u8D85\u8FC7 120KB \u4E0A\u9650\u5DF2\u622A\u65AD]` : formatted,
+      truncated
+    };
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+}
 
 // src/status.ts
 import { realpathSync as realpathSync2 } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 
+// src/panel-format.ts
+function normalizeEpochMs(v) {
+  if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return null;
+  return v < 1e12 ? Math.round(v * 1e3) : Math.round(v);
+}
+
 // src/store.ts
 import { chmodSync, existsSync as existsSync3, mkdirSync } from "node:fs";
 import { dirname as dirname2 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+var MAX_FIX_ROUNDS = 10;
 var TASKS_SCHEMA = `
 CREATE TABLE tasks (
   repo TEXT NOT NULL,
@@ -22313,7 +22777,7 @@ CREATE TABLE tasks (
   state TEXT NOT NULL CHECK (state IN ('ready','running','review','passed','paused','closed')),
   writer TEXT CHECK (writer IS NULL OR writer IN ('gemini','codex')),
   seq INTEGER NOT NULL DEFAULT 0,
-  fixes INTEGER NOT NULL DEFAULT 0 CHECK (fixes BETWEEN 0 AND 2),
+  fixes INTEGER NOT NULL DEFAULT 0 CHECK (fixes BETWEEN 0 AND ${MAX_FIX_ROUNDS}),
   last_turn TEXT,
   revision TEXT,
   review_kind TEXT NOT NULL DEFAULT 'pending' CHECK (review_kind IN ('pending','self','independent','human')),
@@ -22322,12 +22786,16 @@ CREATE TABLE tasks (
   sandbox_config TEXT,
   PRIMARY KEY (repo, task)
 )`;
-var WORKTREE_INDEX = `
-CREATE UNIQUE INDEX IF NOT EXISTS one_active_task_per_worktree
-ON tasks(worktree) WHERE state <> 'closed'`;
-var GEMINI_INDEX = `
-CREATE UNIQUE INDEX IF NOT EXISTS one_active_task_per_gemini
-ON tasks(gemini_id) WHERE gemini_id IS NOT NULL AND state <> 'closed'`;
+var LEGACY_DROP_INDEXES = `
+DROP INDEX IF EXISTS one_active_task_per_worktree;
+DROP INDEX IF EXISTS one_active_task_per_gemini;
+`;
+var WORKTREE_LOOKUP_INDEX = `
+CREATE INDEX IF NOT EXISTS idx_tasks_worktree_state
+ON tasks(worktree, state)`;
+var GEMINI_LOOKUP_INDEX = `
+CREATE INDEX IF NOT EXISTS idx_tasks_gemini_state
+ON tasks(gemini_id, state) WHERE gemini_id IS NOT NULL`;
 var RUNS_SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (
   repo TEXT NOT NULL,
@@ -22339,11 +22807,14 @@ CREATE TABLE IF NOT EXISTS runs (
   turn_id TEXT,
   status TEXT NOT NULL,
   summary TEXT,
+  started_at TEXT,
+  finished_at TEXT,
+  token_usage TEXT,
   PRIMARY KEY (repo, task, seq),
   FOREIGN KEY (repo, task) REFERENCES tasks(repo, task)
 )`;
 var TASK_COLS = "repo, task, title, gemini_id, thread_id, project_id, worktree, branch, base_sha, state, writer, seq, fixes, last_turn, revision, review_kind, brief, evidence, sandbox_config";
-var RUN_COLS = "repo, task, seq, request_id, actor, action, turn_id, status, summary";
+var RUN_COLS = "repo, task, seq, request_id, actor, action, turn_id, status, summary, started_at, finished_at, token_usage";
 var PATCH_KEYS = [
   "title",
   "gemini_id",
@@ -22394,7 +22865,10 @@ function normalizeRunRow(raw) {
     action: String(raw.action),
     turn_id: typeof raw.turn_id === "string" ? raw.turn_id : null,
     status: String(raw.status),
-    summary: typeof raw.summary === "string" ? raw.summary : null
+    summary: typeof raw.summary === "string" ? raw.summary : null,
+    started_at: typeof raw.started_at === "string" ? raw.started_at : null,
+    finished_at: typeof raw.finished_at === "string" ? raw.finished_at : null,
+    token_usage: typeof raw.token_usage === "string" ? raw.token_usage : null
   };
 }
 function tableColumns(db, table) {
@@ -22427,6 +22901,8 @@ function needsMigration(db, cols) {
   if (cols.get("project_id")?.notnull === 1) return true;
   const sqlRow = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'").get();
   if (sqlRow?.sql && /\bgemini_id\s+TEXT\s+UNIQUE\b/i.test(sqlRow.sql)) return true;
+  const fixesCheck = sqlRow?.sql?.match(/\bfixes\b[^,]*CHECK\s*\(\s*fixes\s+BETWEEN\s+0\s+AND\s+(\d+)\s*\)/i);
+  if (fixesCheck && Number(fixesCheck[1]) < MAX_FIX_ROUNDS) return true;
   return false;
 }
 function readTasksReadOnly(dbPath, task, canonicalRoots) {
@@ -22462,13 +22938,61 @@ function readTasksReadOnly(dbPath, task, canonicalRoots) {
     db.close();
   }
 }
+function listAllTasksReadOnly(dbPath) {
+  if (!existsSync3(dbPath)) return [];
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const cols = tableColumns(db, "tasks");
+    if (!cols.size) return [];
+    const selectList = [
+      "repo",
+      "task",
+      "title",
+      "gemini_id",
+      "thread_id",
+      "project_id",
+      "worktree",
+      "branch",
+      "base_sha",
+      "state",
+      "writer",
+      "seq",
+      "fixes",
+      "last_turn",
+      "revision",
+      "review_kind",
+      "brief",
+      "evidence",
+      "sandbox_config"
+    ].filter((c) => cols.has(c)).join(", ");
+    const orderClause = cols.has("state") && cols.has("seq") ? "ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'review' THEN 1 WHEN 'paused' THEN 2 WHEN 'ready' THEN 3 WHEN 'passed' THEN 4 ELSE 5 END ASC, seq DESC" : "";
+    const rows = db.prepare(`SELECT ${selectList} FROM tasks ${orderClause}`).all();
+    return rows.map(normalizeTaskRow);
+  } finally {
+    db.close();
+  }
+}
+function listRunsReadOnly(dbPath, repo, task) {
+  if (!existsSync3(dbPath)) return [];
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const cols = tableColumns(db, "runs");
+    if (!cols.size || !cols.has("actor")) return [];
+    const selectList = ["repo", "task", "seq", "request_id", "actor", "action", "turn_id", "status", "summary", "started_at", "finished_at", "token_usage"].filter((c) => cols.has(c)).join(", ");
+    const rows = db.prepare(`SELECT ${selectList} FROM runs WHERE repo = ? AND task = ? ORDER BY seq ASC`).all(repo, task);
+    return rows.map(normalizeRunRow);
+  } finally {
+    db.close();
+  }
+}
 function readLatestRunReadOnly(dbPath, repo, task) {
   if (!existsSync3(dbPath)) return null;
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     const cols = tableColumns(db, "runs");
     if (!cols.size || !cols.has("actor")) return null;
-    const row = db.prepare(`SELECT ${RUN_COLS} FROM runs WHERE repo = ? AND task = ? ORDER BY seq DESC LIMIT 1`).get(repo, task);
+    const selectList = ["repo", "task", "seq", "request_id", "actor", "action", "turn_id", "status", "summary", "started_at", "finished_at", "token_usage"].filter((c) => cols.has(c)).join(", ");
+    const row = db.prepare(`SELECT ${selectList} FROM runs WHERE repo = ? AND task = ? ORDER BY seq DESC LIMIT 1`).get(repo, task);
     return row ? normalizeRunRow(row) : null;
   } finally {
     db.close();
@@ -22507,8 +23031,8 @@ var TaskStore = class _TaskStore {
       db.exec("BEGIN IMMEDIATE;");
       try {
         db.exec(TASKS_SCHEMA);
-        db.exec(WORKTREE_INDEX);
-        db.exec(GEMINI_INDEX);
+        db.exec(WORKTREE_LOOKUP_INDEX);
+        db.exec(GEMINI_LOOKUP_INDEX);
         db.exec(RUNS_SCHEMA);
         db.exec("COMMIT;");
       } catch (err) {
@@ -22528,8 +23052,8 @@ var TaskStore = class _TaskStore {
         db.exec("DROP TABLE IF EXISTS runs;");
         db.exec("DROP TABLE tasks;");
         db.exec(TASKS_SCHEMA);
-        db.exec(WORKTREE_INDEX);
-        db.exec(GEMINI_INDEX);
+        db.exec(WORKTREE_LOOKUP_INDEX);
+        db.exec(GEMINI_LOOKUP_INDEX);
         db.exec(RUNS_SCHEMA);
         const insTask = db.prepare(
           `INSERT INTO tasks (${TASK_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -22573,7 +23097,7 @@ var TaskStore = class _TaskStore {
           );
         }
         const insRun = db.prepare(
-          `INSERT INTO runs (${RUN_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO runs (${RUN_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         );
         for (const r of existingRuns) {
           insRun.run(
@@ -22585,7 +23109,10 @@ var TaskStore = class _TaskStore {
             String(r.action),
             typeof r.turn_id === "string" ? r.turn_id : null,
             String(r.status),
-            typeof r.summary === "string" ? r.summary : null
+            typeof r.summary === "string" ? r.summary : null,
+            typeof r.started_at === "string" ? r.started_at : null,
+            typeof r.finished_at === "string" ? r.finished_at : null,
+            typeof r.token_usage === "string" ? r.token_usage : null
           );
         }
         const fkErrors = db.prepare("PRAGMA foreign_key_check").all();
@@ -22606,7 +23133,8 @@ var TaskStore = class _TaskStore {
     }
     const runsCols = tableColumns(db, "runs");
     const needSandboxCol = !cols.has("sandbox_config");
-    if (needSandboxCol || runsCols.size === 0 || !runsCols.has("actor")) {
+    const needRunExtraCols = runsCols.size > 0 && (!runsCols.has("started_at") || !runsCols.has("finished_at") || !runsCols.has("token_usage"));
+    if (needSandboxCol || runsCols.size === 0 || !runsCols.has("actor") || needRunExtraCols) {
       db.exec("BEGIN IMMEDIATE;");
       try {
         if (needSandboxCol) {
@@ -22614,19 +23142,32 @@ var TaskStore = class _TaskStore {
         }
         if (runsCols.size === 0) {
           db.exec(RUNS_SCHEMA);
-        } else if (!runsCols.has("actor")) {
-          db.exec("ALTER TABLE runs ADD COLUMN actor TEXT NOT NULL DEFAULT 'codex';");
+        } else {
+          if (!runsCols.has("actor")) {
+            db.exec("ALTER TABLE runs ADD COLUMN actor TEXT NOT NULL DEFAULT 'codex';");
+          }
+          if (!runsCols.has("started_at")) {
+            db.exec("ALTER TABLE runs ADD COLUMN started_at TEXT;");
+          }
+          if (!runsCols.has("finished_at")) {
+            db.exec("ALTER TABLE runs ADD COLUMN finished_at TEXT;");
+          }
+          if (!runsCols.has("token_usage")) {
+            db.exec("ALTER TABLE runs ADD COLUMN token_usage TEXT;");
+          }
         }
-        db.exec(WORKTREE_INDEX);
-        db.exec(GEMINI_INDEX);
+        db.exec(LEGACY_DROP_INDEXES);
+        db.exec(WORKTREE_LOOKUP_INDEX);
+        db.exec(GEMINI_LOOKUP_INDEX);
         db.exec("COMMIT;");
       } catch (err) {
         db.exec("ROLLBACK;");
         throw err;
       }
     } else {
-      db.exec(WORKTREE_INDEX);
-      db.exec(GEMINI_INDEX);
+      db.exec(LEGACY_DROP_INDEXES);
+      db.exec(WORKTREE_LOOKUP_INDEX);
+      db.exec(GEMINI_LOOKUP_INDEX);
     }
   }
   close() {
@@ -22673,13 +23214,19 @@ var TaskStore = class _TaskStore {
     const rows = this.db.prepare(`SELECT ${TASK_COLS} FROM tasks WHERE task = ?`).all(task);
     return rows.filter((r) => canonicalRoots.has(String(r.worktree))).map(normalizeTaskRow);
   }
+  listActiveTasksByWorktree(worktree) {
+    const rows = this.db.prepare(`SELECT ${TASK_COLS} FROM tasks WHERE worktree = ? AND state <> 'closed' ORDER BY seq DESC`).all(worktree);
+    return rows.map(normalizeTaskRow);
+  }
+  listActiveTasksByGeminiId(geminiId) {
+    const rows = this.db.prepare(`SELECT ${TASK_COLS} FROM tasks WHERE gemini_id = ? AND state <> 'closed' ORDER BY seq DESC`).all(geminiId);
+    return rows.map(normalizeTaskRow);
+  }
   findActiveTaskByWorktree(worktree) {
-    const row = this.db.prepare(`SELECT ${TASK_COLS} FROM tasks WHERE worktree = ? AND state <> 'closed'`).get(worktree);
-    return row ? normalizeTaskRow(row) : null;
+    return this.listActiveTasksByWorktree(worktree)[0] ?? null;
   }
   findTaskByGeminiId(geminiId) {
-    const row = this.db.prepare(`SELECT ${TASK_COLS} FROM tasks WHERE gemini_id = ? AND state <> 'closed'`).get(geminiId);
-    return row ? normalizeTaskRow(row) : null;
+    return this.listActiveTasksByGeminiId(geminiId)[0] ?? null;
   }
   findProjectIdForRepo(repo) {
     const rows = this.db.prepare("SELECT DISTINCT project_id FROM tasks WHERE repo = ? AND project_id IS NOT NULL").all(repo);
@@ -22687,9 +23234,9 @@ var TaskStore = class _TaskStore {
   }
   createTask(input) {
     return this.inTx(() => {
-      const active = this.findActiveTaskByWorktree(input.worktree);
-      if (active) {
-        throw Error(`\u5DE5\u4F5C\u76EE\u5F55\u5DF2\u88AB\u672A\u5173\u95ED\u4EFB\u52A1 ${active.task} \u5360\u7528\uFF0C\u8BF7\u4F7F\u7528\u72EC\u7ACB worktree \u6216\u5148\u5173\u95ED\u539F\u4EFB\u52A1\u3002`);
+      const dup = this.getTask(input.repo, input.task);
+      if (dup) {
+        throw Error(`\u4EFB\u52A1 ${input.task} \u5DF2\u5B58\u5728\uFF08\u72B6\u6001=${dup.state}\uFF0Cseq=${dup.seq}\uFF09\uFF0C\u8BF7\u4F7F\u7528\u65B0\u4EFB\u52A1\u53F7\u6216\u7EED\u63A5\u539F\u4EFB\u52A1\u3002`);
       }
       this.db.prepare(
         `INSERT INTO tasks (${TASK_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)`
@@ -22757,7 +23304,7 @@ var TaskStore = class _TaskStore {
       if (Number(changed) !== 1) {
         throw Error("\u4EFB\u52A1\u72B6\u6001\u5E76\u53D1\u51B2\u7A81\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5\u3002");
       }
-      this.db.prepare(`INSERT INTO runs (${RUN_COLS}) VALUES (?, ?, ?, ?, ?, ?, NULL, 'pending', NULL)`).run(input.repo, input.task, nextSeq, input.requestId, input.actor, input.action);
+      this.db.prepare(`INSERT INTO runs (${RUN_COLS}) VALUES (?, ?, ?, ?, ?, ?, NULL, 'pending', NULL, ?, NULL, NULL)`).run(input.repo, input.task, nextSeq, input.requestId, input.actor, input.action, (/* @__PURE__ */ new Date()).toISOString());
       const run = this.getRun(input.repo, input.task, nextSeq);
       const task = this.getTask(input.repo, input.task);
       return { duplicate: false, seq: nextSeq, run, task };
@@ -22784,8 +23331,17 @@ var TaskStore = class _TaskStore {
   finishRun(input) {
     return this.inTx(() => {
       const updated = this.db.prepare(
-        "UPDATE runs SET status = ?, turn_id = COALESCE(?, turn_id), summary = COALESCE(?, summary) WHERE repo = ? AND task = ? AND seq = ?"
-      ).run(input.status, input.turnId ?? null, input.summary ?? null, input.repo, input.task, input.seq).changes;
+        "UPDATE runs SET status = ?, turn_id = COALESCE(?, turn_id), summary = COALESCE(?, summary), finished_at = COALESCE(finished_at, ?), token_usage = COALESCE(?, token_usage) WHERE repo = ? AND task = ? AND seq = ?"
+      ).run(
+        input.status,
+        input.turnId ?? null,
+        input.summary ?? null,
+        (/* @__PURE__ */ new Date()).toISOString(),
+        input.tokenUsage ?? null,
+        input.repo,
+        input.task,
+        input.seq
+      ).changes;
       if (Number(updated) !== 1) {
         throw Error(`\u672A\u627E\u5230\u53EF\u66F4\u65B0\u7684\u6267\u884C\u8BB0\u5F55\uFF08seq=${input.seq}\uFF09\u3002`);
       }
@@ -22825,6 +23381,27 @@ var TaskStore = class _TaskStore {
       }
       values.push(repo, task, expectedSeq);
       const changed = this.db.prepare(`UPDATE tasks SET ${sets.join(", ")} WHERE repo = ? AND task = ? AND seq = ?`).run(...values).changes;
+      if (Number(changed) !== 1) {
+        throw Error("\u4EFB\u52A1\u72B6\u6001\u5E76\u53D1\u51B2\u7A81\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5\u3002");
+      }
+      return this.getTask(repo, task);
+    });
+  }
+  /**
+   * Rebinds a running task's gemini_id to a new conversation WITHOUT bumping seq,
+   * so the in-flight hosted turn's finishRun(seq) still converges cleanly.
+   */
+  rebindGeminiIdWhileRunning(repo, task, expectedSeq, newGeminiId) {
+    return this.inTx(() => {
+      const cur = this.getTask(repo, task);
+      if (!cur) throw Error(`\u672A\u627E\u5230\u4EFB\u52A1 ${task}\u3002`);
+      if (cur.seq !== expectedSeq) {
+        throw Error(`\u4EFB\u52A1\u5E8F\u53F7\u5DF2\u53D8\u5316\uFF08\u671F\u671B ${expectedSeq}\uFF0C\u5F53\u524D ${cur.seq}\uFF0C\u72B6\u6001 ${cur.state}\uFF09\uFF0C\u8BF7\u5148\u5237\u65B0\u72B6\u6001\u3002`);
+      }
+      if (cur.state !== "running") {
+        throw Error(`\u4EFB\u52A1 ${task} \u5F53\u524D\u4E0D\u5728\u8FD0\u884C\u4E2D\uFF08\u72B6\u6001 ${cur.state}\uFF09\uFF0C\u8BF7\u4F7F\u7528\u5E38\u89C4\u6362\u7ED1\u6D41\u7A0B\u3002`);
+      }
+      const changed = this.db.prepare("UPDATE tasks SET gemini_id = ? WHERE repo = ? AND task = ? AND seq = ? AND state = 'running'").run(newGeminiId, repo, task, expectedSeq).changes;
       if (Number(changed) !== 1) {
         throw Error("\u4EFB\u52A1\u72B6\u6001\u5E76\u53D1\u51B2\u7A81\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5\u3002");
       }
@@ -22956,6 +23533,87 @@ function summarizeTurn(turn) {
     error: turn.error?.message ?? null
   };
 }
+function summarizeTurnForPanel(turn) {
+  const items = turn.items ?? [];
+  const userPromptRaw = items.filter((i) => i.type === "userMessage").map((i) => i.text ?? i.content?.map((c) => c.text ?? "").join("") ?? "").filter(Boolean).join("\n").trim();
+  const userPrompt = userPromptRaw ? userPromptRaw.slice(0, 600) : null;
+  const agentSummaryRaw = items.filter((i) => i.type === "agentMessage").map((i) => i.text ?? i.content?.map((c) => c.text ?? "").join("") ?? "").filter(Boolean).join("\n").trim();
+  const agentSummary = truncatePreservingTail(agentSummaryRaw, 8e3, 2500);
+  const reasoningRaw = items.filter((i) => i.type === "reasoning").map((i) => {
+    if (Array.isArray(i.summary) && i.summary.length) return i.summary.join("\n");
+    return i.text ?? "";
+  }).filter(Boolean).join("\n").trim();
+  const reasoningSummary = reasoningRaw ? truncatePreservingTail(reasoningRaw, 1800, 600) : null;
+  const commands = items.filter((i) => i.type === "commandExecution").slice(0, 30).map((i) => {
+    const rawOut = typeof i.aggregatedOutput === "string" ? i.aggregatedOutput.trim() : "";
+    const outputTruncated = rawOut.length > 2e3;
+    const outputTail = rawOut ? outputTruncated ? `\u2026${rawOut.slice(-2e3)}` : rawOut : null;
+    return {
+      id: i.id,
+      command: (i.command ?? "").slice(0, 400),
+      cwd: i.cwd ?? null,
+      status: i.status ?? "unknown",
+      exitCode: typeof i.exitCode === "number" ? i.exitCode : null,
+      durationMs: typeof i.durationMs === "number" ? i.durationMs : null,
+      outputTail,
+      outputTruncated
+    };
+  });
+  const failedCommandCount = commands.filter(
+    (c) => c.exitCode !== null && c.exitCode !== 0 || c.status === "failed" || c.status === "declined"
+  ).length;
+  const fileChanges = [];
+  const changedFileSet = /* @__PURE__ */ new Set();
+  for (const item of items) {
+    if (item.type === "fileChange" && Array.isArray(item.changes)) {
+      for (const ch of item.changes) {
+        if (!ch.path) continue;
+        changedFileSet.add(ch.path);
+        if (fileChanges.length < 40) {
+          const rawDiff = typeof ch.diff === "string" && ch.diff.trim() ? ch.diff.trim() : null;
+          fileChanges.push({
+            path: ch.path,
+            kind: ch.kind ?? null,
+            diffPreview: rawDiff ? rawDiff.length > 2400 ? `${rawDiff.slice(0, 2400)}
+\u2026[\u5DF2\u622A\u65AD]` : rawDiff : null
+          });
+        }
+      }
+    }
+  }
+  const toolCalls = items.filter((i) => i.type === "mcpToolCall" || i.type === "webSearch" || i.type === "collabToolCall").slice(0, 20).map((i) => ({
+    id: i.id,
+    name: i.tool ? i.server ? `${i.server}/${i.tool}` : i.tool : i.type,
+    status: i.status ?? "unknown"
+  }));
+  const extractUuidV7Ms = (id) => {
+    const m = /^([0-9a-f]{8})-([0-9a-f]{4})-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.exec(id);
+    if (!m) return null;
+    const ms = Number.parseInt(`${m[1]}${m[2]}`, 16);
+    return Number.isFinite(ms) && ms >= 15778368e5 && ms <= 41024448e5 ? ms : null;
+  };
+  const itemStarts = items.map((i) => normalizeEpochMs(i.startedAtMs)).filter((n) => n !== null);
+  const itemEnds = items.map((i) => normalizeEpochMs(i.completedAtMs)).filter((n) => n !== null);
+  const startedAt = normalizeEpochMs(turn.startedAt) ?? (itemStarts.length ? Math.min(...itemStarts) : null) ?? extractUuidV7Ms(turn.id);
+  const completedAt = normalizeEpochMs(turn.completedAt) ?? (itemEnds.length ? Math.max(...itemEnds) : null);
+  const durationMs = typeof turn.durationMs === "number" ? turn.durationMs : startedAt !== null && completedAt !== null && completedAt >= startedAt ? completedAt - startedAt : null;
+  return {
+    turnId: turn.id,
+    status: turn.status ?? "unknown",
+    startedAt,
+    completedAt,
+    durationMs,
+    userPrompt,
+    agentSummary,
+    reasoningSummary,
+    commands,
+    fileChanges,
+    changedFiles: [...changedFileSet].slice(0, 100),
+    toolCalls,
+    failedCommandCount,
+    error: turn.error?.message ?? null
+  };
+}
 async function readCodexThreadProgress(client, params) {
   const { thread } = await client.threadRead({ threadId: params.threadId, includeTurns: false });
   const threadCanon = thread.cwd ? (() => {
@@ -23009,22 +23667,32 @@ async function status(reader, dbPath, task, input, options = {}) {
     if (!options.listCandidates) return unbound;
     const client2 = typeof reader === "function" ? reader() : reader;
     if (!client2.threadList) throw Error("\u5F53\u524D\u5BA2\u6237\u7AEF\u4E0D\u652F\u6301\u5217\u4E3E\u5019\u9009 Codex \u7EBF\u7A0B\u3002");
-    const listed = await client2.threadList({ archived: false, limit: 50 });
-    const candidates = (listed.data ?? []).filter((t) => !t.archived && !t.ephemeral && sameCanonicalPath(t.cwd, roots)).slice(0, 10).map((t) => ({
-      threadId: t.id,
-      name: t.name ?? null,
-      cwd: t.cwd ?? null,
-      projectId: t.projectId ?? null,
-      reasoningEffort: t.reasoningEffort ?? null,
-      updatedAt: t.updatedAt ?? null,
-      threadUrl: `codex://threads/${t.id}`
-    }));
+    const listed = await client2.threadList({ archived: false, limit: 100 });
+    const boundByThread = new Map(
+      listAllTasksReadOnly(dbPath).filter((r) => Boolean(r.thread_id)).map((r) => [r.thread_id, { task: r.task, state: r.state }])
+    );
+    const candidates = (listed.data ?? []).filter((t) => !t.archived && !t.ephemeral && sameCanonicalPath(t.cwd, roots)).slice(0, 20).map((t) => {
+      const bound = boundByThread.get(t.id);
+      return {
+        threadId: t.id,
+        name: t.name ?? null,
+        cwd: t.cwd ?? null,
+        projectId: t.projectId ?? null,
+        reasoningEffort: t.reasoningEffort ?? null,
+        updatedAt: normalizeEpochMs(t.updatedAt),
+        threadUrl: `codex://threads/${t.id}`,
+        boundTask: bound?.task ?? null,
+        boundState: bound?.state ?? null
+      };
+    });
     return { ...unbound, candidates };
   }
   if (matches.length !== 1) throw Error("\u540C\u4E00\u4EFB\u52A1\u53F7\u547D\u4E2D\u4E86\u591A\u4E2A\u5DE5\u4F5C\u76EE\u5F55\uFF0C\u8BF7\u7F29\u5C0F\u5DE5\u4F5C\u533A\u3002");
   const row = matches[0];
   if (row.gemini_id && row.gemini_id !== conversationId) {
-    throw Error("\u6B64\u4EFB\u52A1\u5DF2\u7ED1\u5B9A\u5176\u4ED6 Gemini \u4F1A\u8BDD\u3002");
+    throw Error(
+      `\u6B64\u4EFB\u52A1\u5DF2\u7ED1\u5B9A\u5176\u4ED6 Gemini \u4F1A\u8BDD\uFF08state=${row.state}, seq=${row.seq}\uFF09\u3002\u82E5\u9700\u5728\u5F53\u524D\u65B0\u5BF9\u8BDD\u63A5\u624B\u6B64\u4EFB\u52A1\uFF0C\u8BF7\u8C03\u7528 task_run(task="${row.task}", action="claim") \u6362\u7ED1\u5230\u5F53\u524D\u4F1A\u8BDD\u3002`
+    );
   }
   const sandboxCfg = parseSandboxConfig(row.sandbox_config);
   const sandbox = describeSandboxCapabilities(row.worktree, sandboxCfg);
@@ -23391,6 +24059,12 @@ function normalizeEffortOverride(effort) {
   if (!trimmed || trimmed.toLowerCase() === "inherit") return void 0;
   return trimmed;
 }
+function normalizeModelOverride(model) {
+  if (!model) return void 0;
+  const trimmed = model.trim();
+  if (!trimmed || trimmed.toLowerCase() === "inherit") return void 0;
+  return trimmed;
+}
 function parseEnvSeconds(name, fallback, min, max) {
   const raw = process.env[name]?.trim();
   if (!raw) return fallback;
@@ -23438,6 +24112,81 @@ function describeProgressNotification(method, notifParams, threadId, currentComm
   if (method === "turn/started") return { label: "turn started" };
   return { label: method };
 }
+function appendBoundedTail(prev, delta, maxChars) {
+  if (!delta) return prev;
+  const combined = prev + delta;
+  if (combined.length <= maxChars) return combined;
+  return combined.slice(-maxChars);
+}
+function parseTokenBreakdown(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw;
+  return {
+    inputTokens: Number(r.inputTokens) || 0,
+    cachedInputTokens: Number(r.cachedInputTokens) || 0,
+    outputTokens: Number(r.outputTokens) || 0,
+    reasoningOutputTokens: Number(r.reasoningOutputTokens) || 0,
+    totalTokens: Number(r.totalTokens) || 0
+  };
+}
+function subtractTokenBreakdown(a, b) {
+  return {
+    inputTokens: Math.max(0, a.inputTokens - b.inputTokens),
+    cachedInputTokens: Math.max(0, a.cachedInputTokens - b.cachedInputTokens),
+    outputTokens: Math.max(0, a.outputTokens - b.outputTokens),
+    reasoningOutputTokens: Math.max(0, a.reasoningOutputTokens - b.reasoningOutputTokens),
+    totalTokens: Math.max(0, a.totalTokens - b.totalTokens)
+  };
+}
+function addTokenBreakdown(a, b) {
+  if (!a) return { ...b };
+  return {
+    inputTokens: a.inputTokens + b.inputTokens,
+    cachedInputTokens: a.cachedInputTokens + b.cachedInputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    reasoningOutputTokens: a.reasoningOutputTokens + b.reasoningOutputTokens,
+    totalTokens: a.totalTokens + b.totalTokens
+  };
+}
+function parsePersistedTokenUsage(raw) {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const turn = parseTokenBreakdown(parsed.turn);
+    const last = parseTokenBreakdown(parsed.last);
+    const total = parseTokenBreakdown(parsed.total);
+    if (!turn && !last && !total) return null;
+    return {
+      modelContextWindow: typeof parsed.modelContextWindow === "number" ? parsed.modelContextWindow : null,
+      turn,
+      last,
+      total
+    };
+  } catch {
+    return null;
+  }
+}
+function parseBriefSafe(raw) {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : { summary: raw };
+  } catch {
+    return { summary: raw };
+  }
+}
+var UUID_V7_RE = /^([0-9a-f]{8})-([0-9a-f]{4})-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+var MIN_REASONABLE_EPOCH_MS = Date.UTC(2020, 0, 1);
+var MAX_REASONABLE_EPOCH_MS = Date.UTC(2100, 0, 1);
+function extractUuidV7TimestampIso(uuid2) {
+  if (!uuid2) return null;
+  const m = UUID_V7_RE.exec(uuid2);
+  if (!m) return null;
+  const ms = Number.parseInt(`${m[1]}${m[2]}`, 16);
+  if (!Number.isFinite(ms) || ms < MIN_REASONABLE_EPOCH_MS || ms > MAX_REASONABLE_EPOCH_MS) return null;
+  return new Date(ms).toISOString();
+}
 var CodeBatonService = class {
   dbPath;
   createClient;
@@ -23447,6 +24196,8 @@ var CodeBatonService = class {
   defaultMaxTurnDurationMs;
   interruptTimeoutMs;
   activeTurns = /* @__PURE__ */ new Map();
+  recentTelemetry = /* @__PURE__ */ new Map();
+  panelSnapshotCache = /* @__PURE__ */ new Map();
   constructor(options) {
     this.dbPath = options.dbPath;
     this.createClient = options.createClient;
@@ -23516,7 +24267,7 @@ var CodeBatonService = class {
     }
     const row = matches[0];
     if (row.gemini_id && row.gemini_id !== ctx.conversationId) {
-      throw Error("\u6B64\u4EFB\u52A1\u5DF2\u7ED1\u5B9A\u5176\u4ED6 Gemini \u4F1A\u8BDD\u3002");
+      throw Error(`\u6B64\u4EFB\u52A1\u5DF2\u7ED1\u5B9A\u5176\u4ED6 Gemini \u4F1A\u8BDD\uFF1B\u82E5\u8981\u5728\u5F53\u524D\u5BF9\u8BDD\u63A5\u7BA1\u6B64\u4EFB\u52A1\uFF0C\u8BF7\u8C03\u7528 task_run(task="${row.task}", action="claim") \u6362\u7ED1\u5230\u5F53\u524D\u4F1A\u8BDD\u3002`);
     }
     const key = this.taskKey(row.repo, row.task);
     const session = this.activeTurns.get(key);
@@ -23596,75 +24347,12 @@ var CodeBatonService = class {
         try {
           const cur = store.getTask(row.repo, row.task);
           if (cur && cur.state === "running" && cur.seq === row.seq) {
-            const latestRun = store.listRuns(cur.repo, cur.task).at(-1);
-            const sandboxCfg = parseSandboxConfig(cur.sandbox_config);
-            const rev = computeRevision(cur.worktree, cur.base_sha, sandboxCfg.extraWritablePaths);
-            const revHash = rev.ok ? rev.revision : null;
-            const runTurnMatches = Boolean(latestRun?.turn_id && lastTurn && latestRun.turn_id === lastTurn);
-            if (!runTurnMatches) {
-              const neverStarted = !latestRun?.turn_id && (!lastTurn || lastTurn === cur.last_turn);
-              const rollbackFixes = neverStarted && latestRun?.action === "fix" && cur.fixes > 0 ? cur.fixes - 1 : cur.fixes;
-              const diagSummary = neverStarted ? "\u4E0A\u6B21\u6D3E\u53D1\u5728 turn/start \u5B8C\u6210\u524D\u5F02\u5E38\u4E2D\u65AD\uFF08\u672A\u5728 Codex \u542F\u52A8\u65B0\u8F6E\u6B21\uFF09\uFF0C\u5DF2\u5B89\u5168\u6536\u655B\u4E3A paused \u5E76\u6062\u590D\u72B6\u6001\u3002" : `\u68C0\u6D4B\u5230\u4E0A\u6B21\u8FD0\u884C\u8BB0\u5F55\uFF08turn_id=${latestRun?.turn_id ?? "null"}\uFF09\u4E0E Codex \u6700\u65B0\u8F6E\u6B21\uFF08${lastTurn ?? "null"}\uFF09\u4E0D\u4E00\u81F4\uFF0C\u5DF2\u4FDD\u5B88\u6536\u655B\u4E3A unverified/paused \u4F9B\u4EBA\u5DE5\u6838\u67E5\u3002`;
-              store.finishRun({
-                repo: cur.repo,
-                task: cur.task,
-                seq: cur.seq,
-                status: "unverified",
-                turnId: latestRun?.turn_id ?? null,
-                summary: diagSummary,
-                taskPatch: {
-                  state: "paused",
-                  writer: null,
-                  fixes: rollbackFixes,
-                  revision: revHash
-                }
-              });
-              return {
-                ...res,
-                state: "paused",
-                writer: null,
-                fixes: rollbackFixes,
-                revision: revHash,
-                currentRevision: revHash,
-                revisionChanged: false,
-                reconciled: true,
-                lastRunStatus: "unverified",
-                lastRunAction: latestRun?.action ?? null,
-                lastRunSummary: diagSummary,
-                nextAction: neverStarted ? `\u4E0A\u6B21\u6D3E\u53D1\u672A\u771F\u6B63\u542F\u52A8\u5DF2\u6536\u655B\u4E3A paused\uFF08seq=${cur.seq}\uFF09\uFF1B\u8BF7\u7528 expectedSeq=${cur.seq} \u8C03\u7528 task_pause \u6E05\u7406 unverified \u8BB0\u5F55\u540E\u91CD\u65B0\u6D3E\u53D1\u3002` : `\u68C0\u6D4B\u5230\u8F6E\u6B21\u4E0D\u5339\u914D\uFF08Codex \u6700\u65B0\u4E3A ${lastTurn ?? "\u65E0"}\uFF09\uFF1B\u8BF7\u6838\u5BF9\u8F6E\u6B21\u5185\u5BB9\u540E\u7528 expectedSeq=${cur.seq} \u8C03\u7528 task_pause \u6E05\u7406\u518D\u7EED\u6D3E\u3002`
-              };
-            }
-            const isAnalyze = latestRun?.action === "analyze";
-            const runStatus = turnStatus === "completed" ? "completed" : turnStatus === "interrupted" ? "interrupted" : "failed";
-            const nextState = turnStatus === "completed" ? isAnalyze ? "ready" : "review" : "paused";
-            const summaryText = res.lastTurnSummary?.agentSummary || `\u81EA\u52A8\u6536\u655B\u5DF2\u7ED3\u675F\u8F6E\u6B21\uFF08${turnStatus}\uFF09`;
-            store.finishRun({
-              repo: cur.repo,
-              task: cur.task,
-              seq: cur.seq,
-              status: runStatus,
-              turnId: lastTurn,
-              summary: summaryText.slice(0, 2e3),
-              taskPatch: {
-                state: nextState,
-                writer: null,
-                ...lastTurn ? { last_turn: lastTurn } : {},
-                revision: revHash,
-                ...nextState === "review" ? { review_kind: "pending" } : {}
-              }
-            });
-            const nextAction = nextState === "review" ? `\u8F6E\u6B21\u5DF2\u5B8C\u6210\u5E76\u81EA\u52A8\u6536\u655B\u4E3A review\uFF08seq=${cur.seq}\uFF09\uFF1B\u53EF\u5BA1\u67E5\u771F\u5B9E git diff \u540E\u63D0\u4EA4 task_review\u3002` : nextState === "ready" ? `\u53EA\u8BFB\u5206\u6790\u5DF2\u5B8C\u6210\u5E76\u81EA\u52A8\u6536\u655B\u4E3A ready\uFF08seq=${cur.seq}\uFF09\uFF1B\u53EF\u7EE7\u7EED\u6D3E\u53D1 task_run\u3002` : `\u8F6E\u6B21\u5DF2\u505C\u6B62\uFF08${turnStatus}\uFF09\u5E76\u81EA\u52A8\u6536\u655B\u4E3A paused\uFF08seq=${cur.seq}\uFF09\uFF1B\u53EF\u76F4\u63A5\u7528 expectedSeq=${cur.seq} \u8C03\u7528 task_run(action="resume") \u7EED\u6D3E\u3002`;
+            const agentSummary = res.lastTurnSummary?.agentSummary;
+            const reconciled = this.reconcileDetachedRunningTask(store, cur, lastTurn, turnStatus, agentSummary);
+            this.panelSnapshotCache.delete(key);
             return {
               ...res,
-              state: nextState,
-              writer: null,
-              revision: revHash,
-              currentRevision: revHash,
-              revisionChanged: false,
-              changedSinceCheckpoint: false,
-              reconciled: true,
-              ...runStatus !== "completed" ? { lastRunStatus: runStatus, lastRunAction: latestRun?.action ?? null, lastRunSummary: summaryText.slice(0, 2e3) } : {},
-              nextAction
+              ...reconciled
             };
           }
         } finally {
@@ -23675,6 +24363,76 @@ var CodeBatonService = class {
     } finally {
       if (holder.client) await holder.client.close();
     }
+  }
+  reconcileDetachedRunningTask(store, cur, lastTurn, turnStatus, agentSummary) {
+    const latestRun = store.listRuns(cur.repo, cur.task).at(-1);
+    const sandboxCfg = parseSandboxConfig(cur.sandbox_config);
+    const rev = computeRevision(cur.worktree, cur.base_sha, sandboxCfg.extraWritablePaths);
+    const revHash = rev.ok ? rev.revision : null;
+    const runTurnMatches = Boolean(latestRun?.turn_id && lastTurn && latestRun.turn_id === lastTurn);
+    if (!runTurnMatches) {
+      const neverStarted = !latestRun?.turn_id && (!lastTurn || lastTurn === cur.last_turn);
+      const rollbackFixes = neverStarted && latestRun?.action === "fix" && cur.fixes > 0 ? cur.fixes - 1 : cur.fixes;
+      const diagSummary = neverStarted ? "\u4E0A\u6B21\u6D3E\u53D1\u5728 turn/start \u5B8C\u6210\u524D\u5F02\u5E38\u4E2D\u65AD\uFF08\u672A\u5728 Codex \u542F\u52A8\u65B0\u8F6E\u6B21\uFF09\uFF0C\u5DF2\u5B89\u5168\u6536\u655B\u4E3A paused \u5E76\u6062\u590D\u72B6\u6001\u3002" : `\u68C0\u6D4B\u5230\u4E0A\u6B21\u8FD0\u884C\u8BB0\u5F55\uFF08turn_id=${latestRun?.turn_id ?? "null"}\uFF09\u4E0E Codex \u6700\u65B0\u8F6E\u6B21\uFF08${lastTurn ?? "null"}\uFF09\u4E0D\u4E00\u81F4\uFF0C\u5DF2\u4FDD\u5B88\u6536\u655B\u4E3A unverified/paused \u4F9B\u4EBA\u5DE5\u6838\u67E5\u3002`;
+      store.finishRun({
+        repo: cur.repo,
+        task: cur.task,
+        seq: cur.seq,
+        status: "unverified",
+        turnId: latestRun?.turn_id ?? null,
+        summary: diagSummary,
+        taskPatch: {
+          state: "paused",
+          writer: null,
+          fixes: rollbackFixes,
+          revision: revHash
+        }
+      });
+      return {
+        state: "paused",
+        writer: null,
+        fixes: rollbackFixes,
+        revision: revHash,
+        currentRevision: revHash,
+        revisionChanged: false,
+        reconciled: true,
+        lastRunStatus: "unverified",
+        lastRunAction: latestRun?.action ?? null,
+        lastRunSummary: diagSummary,
+        nextAction: neverStarted ? `\u4E0A\u6B21\u6D3E\u53D1\u672A\u771F\u6B63\u542F\u52A8\u5DF2\u6536\u655B\u4E3A paused\uFF08seq=${cur.seq}\uFF09\uFF1B\u8BF7\u7528 expectedSeq=${cur.seq} \u8C03\u7528 task_pause \u6E05\u7406 unverified \u8BB0\u5F55\u540E\u91CD\u65B0\u6D3E\u53D1\u3002` : `\u68C0\u6D4B\u5230\u8F6E\u6B21\u4E0D\u5339\u914D\uFF08Codex \u6700\u65B0\u4E3A ${lastTurn ?? "\u65E0"}\uFF09\uFF1B\u8BF7\u6838\u5BF9\u8F6E\u6B21\u5185\u5BB9\u540E\u7528 expectedSeq=${cur.seq} \u8C03\u7528 task_pause \u6E05\u7406\u518D\u7EED\u6D3E\u3002`
+      };
+    }
+    const isAnalyze = latestRun?.action === "analyze";
+    const runStatus = turnStatus === "completed" ? "completed" : turnStatus === "interrupted" ? "interrupted" : "failed";
+    const nextState = turnStatus === "completed" ? isAnalyze ? "ready" : "review" : "paused";
+    const summaryText = agentSummary || `\u81EA\u52A8\u6536\u655B\u5DF2\u7ED3\u675F\u8F6E\u6B21\uFF08${turnStatus}\uFF09`;
+    store.finishRun({
+      repo: cur.repo,
+      task: cur.task,
+      seq: cur.seq,
+      status: runStatus,
+      turnId: lastTurn,
+      summary: summaryText.slice(0, 2e3),
+      taskPatch: {
+        state: nextState,
+        writer: null,
+        ...lastTurn ? { last_turn: lastTurn } : {},
+        revision: revHash,
+        ...nextState === "review" ? { review_kind: "pending" } : {}
+      }
+    });
+    const nextAction = nextState === "review" ? `\u8F6E\u6B21\u5DF2\u5B8C\u6210\u5E76\u81EA\u52A8\u6536\u655B\u4E3A review\uFF08seq=${cur.seq}\uFF09\uFF1B\u53EF\u5BA1\u67E5\u771F\u5B9E git diff \u540E\u63D0\u4EA4 task_review\u3002` : nextState === "ready" ? `\u53EA\u8BFB\u5206\u6790\u5DF2\u5B8C\u6210\u5E76\u81EA\u52A8\u6536\u655B\u4E3A ready\uFF08seq=${cur.seq}\uFF09\uFF1B\u53EF\u7EE7\u7EED\u6D3E\u53D1 task_run\u3002` : `\u8F6E\u6B21\u5DF2\u505C\u6B62\uFF08${turnStatus}\uFF09\u5E76\u81EA\u52A8\u6536\u655B\u4E3A paused\uFF08seq=${cur.seq}\uFF09\uFF1B\u53EF\u76F4\u63A5\u7528 expectedSeq=${cur.seq} \u8C03\u7528 task_run(action="resume") \u7EED\u6D3E\u3002`;
+    return {
+      state: nextState,
+      writer: null,
+      revision: revHash,
+      currentRevision: revHash,
+      revisionChanged: false,
+      changedSinceCheckpoint: false,
+      reconciled: true,
+      ...runStatus !== "completed" ? { lastRunStatus: runStatus, lastRunAction: latestRun?.action ?? null, lastRunSummary: summaryText.slice(0, 2e3) } : {},
+      nextAction
+    };
   }
   async resolveProjectId(client, store, repo, worktree, explicitProjectId, existingProjectId) {
     const candidateId = existingProjectId ?? explicitProjectId ?? store.findProjectIdForRepo(repo);
@@ -23716,6 +24474,7 @@ var CodeBatonService = class {
       action,
       promptText,
       explicitProjectId,
+      model,
       effort,
       waitSeconds,
       idleTimeoutSeconds,
@@ -23732,6 +24491,7 @@ var CodeBatonService = class {
     const sandbox = describeSandboxCapabilities(task.worktree, sandboxConfig, sandboxMode);
     const codexCwd = sandboxConfig.workspaceRoot ?? task.worktree;
     const overrideEffort = normalizeEffortOverride(effort);
+    const overrideModel = normalizeModelOverride(model);
     const idleTimeoutMs = idleTimeoutSeconds !== void 0 ? Math.min(Math.max(idleTimeoutSeconds, 30), 1800) * 1e3 : this.defaultIdleTimeoutMs;
     const maxTurnDurationMs = maxTurnDurationSeconds !== void 0 ? Math.min(Math.max(maxTurnDurationSeconds, 60), 7200) * 1e3 : this.defaultMaxTurnDurationMs;
     const commandIdleTimeoutMs = Math.min(
@@ -23875,15 +24635,32 @@ var CodeBatonService = class {
     let activityCount = 0;
     let latestActivity = "turn starting";
     let currentCommand = null;
+    let livePlan = null;
+    let liveTokenUsage = null;
+    let turnTokenBaseline = null;
+    let turnTokenUsage = null;
+    let liveReasoningTail = "";
+    let liveAgentTextTail = "";
+    let liveCommandOutputTail = "";
+    let liveDiff = "";
+    let liveDiffTruncated = false;
+    const liveEvents = [];
+    const pushLiveEvent = (kind, text) => {
+      const cleaned = text.replace(/\s+/g, " ").trim().slice(0, 220);
+      if (!cleaned) return;
+      liveEvents.push({ at: (/* @__PURE__ */ new Date()).toISOString(), kind, text: cleaned });
+      if (liveEvents.length > 40) liveEvents.shift();
+    };
+    pushLiveEvent("status", `\u6D3E\u53D1 ${action} \u8F6E\u6B21`);
     const earlyCompleted = /* @__PURE__ */ new Map();
     let signalResolved = false;
     const signal = { resolve: () => {
     } };
-    const turnSignal = new Promise((resolve2) => {
+    const turnSignal = new Promise((resolve3) => {
       signal.resolve = (ev) => {
         if (signalResolved) return;
         signalResolved = true;
-        resolve2(ev);
+        resolve3(ev);
       };
     });
     const offNotif = client.onNotification((method, notifParams) => {
@@ -23893,17 +24670,111 @@ var CodeBatonService = class {
         return;
       }
       if (method === "turn/completed" && notifParams && typeof notifParams === "object") {
-        const p = notifParams;
-        if (p.threadId !== threadId || !p.turn?.id) return;
+        const p2 = notifParams;
+        if (p2.threadId !== threadId || !p2.turn?.id) return;
         lastActivityAtMs = Date.now();
         activityCount++;
-        latestActivity = `turn completed (${p.turn.status ?? "unknown"})`;
-        if (targetTurnId && p.turn.id === targetTurnId) {
-          signal.resolve({ turn: p.turn });
+        latestActivity = `turn completed (${p2.turn.status ?? "unknown"})`;
+        pushLiveEvent("status", `\u8F6E\u6B21\u7ED3\u675F (${p2.turn.status ?? "unknown"})`);
+        if (targetTurnId && p2.turn.id === targetTurnId) {
+          signal.resolve({ turn: p2.turn });
         } else {
-          earlyCompleted.set(p.turn.id, p.turn);
+          earlyCompleted.set(p2.turn.id, p2.turn);
         }
         return;
+      }
+      const p = notifParams && typeof notifParams === "object" ? notifParams : {};
+      const notifThread = typeof p.threadId === "string" ? p.threadId : null;
+      if (!notifThread || notifThread === threadId) {
+        if (method === "turn/plan/updated") {
+          const steps = Array.isArray(p.plan) ? p.plan.filter((s) => Boolean(s) && typeof s === "object" && typeof s.step === "string").map((s) => ({
+            step: String(s.step).slice(0, 300),
+            status: typeof s.status === "string" ? s.status : "pending"
+          })) : [];
+          livePlan = {
+            explanation: typeof p.explanation === "string" && p.explanation.trim() ? p.explanation.trim().slice(0, 500) : null,
+            steps: steps.slice(0, 50)
+          };
+          const doneCount = livePlan.steps.filter((s) => s.status === "completed").length;
+          pushLiveEvent("plan", `\u8BA1\u5212\u66F4\u65B0 (${doneCount}/${livePlan.steps.length})`);
+        } else if (method === "thread/tokenUsage/updated") {
+          const tu = p.tokenUsage && typeof p.tokenUsage === "object" ? p.tokenUsage : null;
+          if (tu) {
+            const notifTurn = typeof p.turnId === "string" ? p.turnId : null;
+            const last = parseTokenBreakdown(tu.last);
+            const total = parseTokenBreakdown(tu.total);
+            const modelContextWindow = typeof tu.modelContextWindow === "number" ? tu.modelContextWindow : null;
+            if (notifTurn && targetTurnId && notifTurn !== targetTurnId) {
+              if (total) turnTokenBaseline = total;
+            } else {
+              if (!turnTokenBaseline) {
+                if (total && last) {
+                  turnTokenBaseline = subtractTokenBreakdown(total, last);
+                } else if (total) {
+                  turnTokenBaseline = total;
+                }
+              }
+              if (total && turnTokenBaseline && total.totalTokens >= turnTokenBaseline.totalTokens) {
+                turnTokenUsage = subtractTokenBreakdown(total, turnTokenBaseline);
+              } else if (last) {
+                turnTokenUsage = addTokenBreakdown(turnTokenUsage, last);
+              }
+              liveTokenUsage = {
+                modelContextWindow,
+                turn: turnTokenUsage ?? last,
+                last,
+                total
+              };
+            }
+          }
+        } else if (method === "turn/diff/updated" && typeof p.diff === "string") {
+          liveDiffTruncated = p.diff.length > 24e3;
+          liveDiff = liveDiffTruncated ? `${p.diff.slice(0, 24e3)}
+\u2026[\u5B9E\u65F6 diff \u5DF2\u622A\u65AD]` : p.diff;
+          pushLiveEvent("file", "\u5DE5\u4F5C\u533A diff \u5DF2\u66F4\u65B0");
+        } else if (method === "item/reasoning/summaryTextDelta" || method === "item/reasoning/textDelta") {
+          if (typeof p.delta === "string" && p.delta) {
+            liveReasoningTail = appendBoundedTail(liveReasoningTail, p.delta, 4e3);
+          }
+        } else if (method === "item/agentMessage/delta") {
+          if (typeof p.delta === "string" && p.delta) {
+            liveAgentTextTail = appendBoundedTail(liveAgentTextTail, p.delta, 6e3);
+          }
+        } else if (method === "item/commandExecution/outputDelta") {
+          if (typeof p.delta === "string" && p.delta) {
+            liveCommandOutputTail = appendBoundedTail(liveCommandOutputTail, p.delta, 8e3);
+          }
+        } else if (method === "item/mcpToolCall/progress" && typeof p.message === "string") {
+          pushLiveEvent("tool", p.message);
+        } else if (method === "item/started" || method === "item/completed") {
+          const item = p.item && typeof p.item === "object" ? p.item : null;
+          const itemType = typeof item?.type === "string" ? item.type : "";
+          if (itemType === "commandExecution") {
+            const cmd = typeof item?.command === "string" ? item.command.replace(/\s+/g, " ").trim().slice(0, 140) : "";
+            if (method === "item/started") {
+              liveCommandOutputTail = "";
+              pushLiveEvent("command", cmd ? `\u8FD0\u884C\u547D\u4EE4: ${cmd}` : "\u5F00\u59CB\u6267\u884C\u547D\u4EE4");
+            } else {
+              const exitCode = typeof item?.exitCode === "number" ? `exit=${item.exitCode}` : String(item?.status ?? "done");
+              const dur = typeof item?.durationMs === "number" ? ` (${Math.round(item.durationMs)}ms)` : "";
+              pushLiveEvent("command", `${cmd ? `${cmd} -> ` : ""}${exitCode}${dur}`);
+            }
+          } else if (itemType === "fileChange") {
+            const changes = Array.isArray(item?.changes) ? item.changes : [];
+            const paths = changes.map((c) => c && typeof c === "object" && typeof c.path === "string" ? c.path : "").filter(Boolean).slice(0, 4);
+            if (method === "item/completed" || paths.length) {
+              pushLiveEvent("file", `${method === "item/started" ? "\u4FEE\u6539\u6587\u4EF6" : "\u5DF2\u6539\u52A8"}: ${paths.join(", ") || "patch"}`);
+            }
+          } else if (itemType === "mcpToolCall") {
+            const name = [item?.server, item?.tool].filter((x) => typeof x === "string" && x).join("/") || "mcpToolCall";
+            pushLiveEvent("tool", `${method === "item/started" ? "\u8C03\u7528\u5DE5\u5177" : "\u5DE5\u5177\u5B8C\u6210"}: ${name}`);
+          } else if (method === "item/completed" && itemType === "reasoning" && !liveReasoningTail) {
+            const sum = Array.isArray(item?.summary) ? item.summary.filter((x) => typeof x === "string").join("\n") : "";
+            if (sum) liveReasoningTail = appendBoundedTail("", sum, 4e3);
+          } else if (method === "item/completed" && itemType === "agentMessage" && !liveAgentTextTail && typeof item?.text === "string") {
+            liveAgentTextTail = appendBoundedTail("", item.text, 6e3);
+          }
+        }
       }
       const progress = describeProgressNotification(method, notifParams, threadId, currentCommand);
       if (progress) {
@@ -23923,6 +24794,7 @@ var CodeBatonService = class {
         threadId,
         cwd: codexCwd,
         input: [{ type: "text", text: promptText }],
+        ...overrideModel ? { model: overrideModel } : {},
         ...overrideEffort ? { effort: overrideEffort } : {},
         approvalPolicy: "never",
         sandboxPolicy
@@ -23970,9 +24842,35 @@ var CodeBatonService = class {
         latestActivity
       };
     };
+    const getLiveTelemetry = () => ({
+      ...getActivitySnapshot(),
+      turnId: activeTurnId,
+      action,
+      plan: livePlan ? { explanation: livePlan.explanation, steps: [...livePlan.steps] } : null,
+      tokenUsage: liveTokenUsage,
+      reasoningTail: liveReasoningTail,
+      agentTextTail: liveAgentTextTail,
+      commandOutputTail: liveCommandOutputTail,
+      liveDiff,
+      liveDiffTruncated,
+      events: [...liveEvents]
+    });
     const cleanupClient = async () => {
       if (cleanedUp) return;
       cleanedUp = true;
+      if (livePlan || liveTokenUsage || liveEvents.length > 0) {
+        this.recentTelemetry.delete(key);
+        this.recentTelemetry.set(key, {
+          turnId: activeTurnId,
+          plan: livePlan ? { explanation: livePlan.explanation, steps: [...livePlan.steps] } : null,
+          tokenUsage: liveTokenUsage,
+          events: [...liveEvents]
+        });
+        if (this.recentTelemetry.size > 20) {
+          const oldest = this.recentTelemetry.keys().next().value;
+          if (oldest !== void 0) this.recentTelemetry.delete(oldest);
+        }
+      }
       if (watchdogTimer) {
         clearInterval(watchdogTimer);
         watchdogTimer = null;
@@ -24004,6 +24902,7 @@ var CodeBatonService = class {
               status: runStatus2,
               turnId: activeTurnId,
               summary: ev.forcedStop.reason,
+              tokenUsage: liveTokenUsage ? JSON.stringify(liveTokenUsage) : null,
               taskPatch: { state: "paused", writer: null, last_turn: activeTurnId, revision: revHash2 }
             });
           } finally {
@@ -24044,6 +24943,7 @@ var CodeBatonService = class {
               status: "unverified",
               turnId: activeTurnId,
               summary: ev.exitError,
+              tokenUsage: liveTokenUsage ? JSON.stringify(liveTokenUsage) : null,
               taskPatch: { state: "paused", writer: null, last_turn: activeTurnId, revision: revHash2 }
             });
           } finally {
@@ -24113,6 +25013,7 @@ var CodeBatonService = class {
             seq,
             status: runStatus,
             turnId: finalTurn.id,
+            tokenUsage: liveTokenUsage ? JSON.stringify(liveTokenUsage) : null,
             summary: blockedReason ?? watchdogReason ?? (truncatePreservingTail(summary, 6e3, 2e3) || finalTurn.error?.message || finalTurn.status || null),
             taskPatch: {
               state: nextState,
@@ -24196,6 +25097,24 @@ var CodeBatonService = class {
       done: donePromise,
       isSettled: () => settled,
       getActivitySnapshot,
+      getLiveTelemetry,
+      steer: async (text) => {
+        if (settled) {
+          throw Error("\u5F53\u524D Codex \u8F6E\u6B21\u5DF2\u7ED3\u675F\uFF0C\u65E0\u6CD5\u4E2D\u9014\u63D2\u8BDD\uFF1B\u8BF7\u76F4\u63A5\u8C03\u7528 task_run \u53D1\u8D77\u65B0\u4E00\u8F6E\u3002");
+        }
+        const cleaned = text.trim();
+        if (!cleaned) throw Error("\u8865\u5145\u6307\u4EE4\u4E0D\u80FD\u4E3A\u7A7A\u3002");
+        const resp = await client.turnSteer({
+          threadId: activeThreadId,
+          expectedTurnId: activeTurnId,
+          input: [{ type: "text", text: cleaned }]
+        });
+        lastActivityAtMs = Date.now();
+        activityCount++;
+        latestActivity = `steered: ${cleaned.replace(/\s+/g, " ").slice(0, 80)}`;
+        pushLiveEvent("status", `\u4E2D\u9014\u8865\u5145\u6307\u4EE4: ${cleaned}`);
+        return { turnId: resp.turnId ?? activeTurnId };
+      },
       interrupt: async () => {
         if (settled) {
           return { confirmedStopped: true, latestTurnId: activeTurnId };
@@ -24326,27 +25245,247 @@ var CodeBatonService = class {
       if (taskId) {
         existing = store.getTask(ws.repo, taskId);
       } else {
-        existing = store.findTaskByGeminiId(ctx.conversationId);
+        const activeForConv = store.listActiveTasksByGeminiId(ctx.conversationId);
+        if (activeForConv.length > 1) {
+          throw Error(
+            `\u5F53\u524D\u4F1A\u8BDD\u540C\u65F6\u5173\u8054\u4E86\u591A\u4E2A\u672A\u5173\u95ED\u4EFB\u52A1\uFF08${activeForConv.map((t) => t.task).join("\u3001")}\uFF09\uFF0C\u8BF7\u663E\u5F0F\u4F20\u5165 task \u6307\u5B9A\u8981\u64CD\u4F5C\u7684\u4EFB\u52A1\u53F7\u3002`
+          );
+        }
+        existing = activeForConv[0] ?? null;
         if (existing) {
           taskId = existing.task;
         } else {
           taskId = `CB-${randomBytes(3).toString("hex")}`;
         }
       }
-      if (existing) {
-        if (existing.gemini_id && existing.gemini_id !== ctx.conversationId) {
-          throw Error("\u6B64\u4EFB\u52A1\u5DF2\u7ED1\u5B9A\u5176\u4ED6 Gemini \u4F1A\u8BDD\u3002");
+      if (input.action === "claim") {
+        if (!input.task?.trim()) {
+          throw Error("action=claim \u5FC5\u987B\u663E\u5F0F\u4F20\u5165 task \u6307\u5B9A\u8981\u6362\u7ED1\u7684\u4EFB\u52A1\u53F7\u3002");
+        }
+        if (!existing) {
+          throw Error(`\u672A\u627E\u5230\u4EFB\u52A1 ${taskId}\uFF0C\u65E0\u6CD5\u6362\u7ED1\u3002`);
         }
         if (existing.worktree !== ws.worktree) {
           throw Error(`\u4EFB\u52A1 ${existing.task} \u5DF2\u7ED1\u5B9A\u5DE5\u4F5C\u76EE\u5F55 ${existing.worktree}\uFF0C\u4E0E\u5F53\u524D\u76EE\u5F55 ${ws.worktree} \u4E0D\u7B26\u3002`);
         }
         if (existing.state === "closed") {
-          throw Error(`\u4EFB\u52A1 ${existing.task} \u5DF2\u5173\u95ED\uFF0C\u8BF7\u6838\u5BF9\u76EE\u5F55\u4E0E\u5206\u652F\u540E\u663E\u5F0F\u91CD\u5F00\u6216\u4F7F\u7528\u65B0\u4EFB\u52A1\u53F7\u3002`);
+          throw Error(`\u4EFB\u52A1 ${existing.task} \u5DF2\u5173\u95ED\uFF1B\u5982\u9700\u91CD\u65B0\u5F00\u542F\u5E76\u7ED1\u5B9A\u5230\u5F53\u524D\u5BF9\u8BDD\uFF0C\u8BF7\u8C03\u7528 task_run(task="${existing.task}", action="reopen")\u3002`);
         }
+        if (input.expectedSeq !== void 0 && existing.seq !== input.expectedSeq) {
+          throw Error(`\u4EFB\u52A1\u5E8F\u53F7\u5DF2\u53D8\u5316\uFF08\u671F\u671B ${input.expectedSeq}\uFF0C\u5F53\u524D ${existing.seq}\uFF0C\u72B6\u6001 ${existing.state}\uFF09\uFF0C\u8BF7\u5148\u5237\u65B0\u72B6\u6001\u3002`);
+        }
+        const prevConv = existing.gemini_id;
+        if (prevConv === ctx.conversationId) {
+          return {
+            status: "claimed",
+            alreadyBound: true,
+            task: existing.task,
+            worktree: existing.worktree,
+            threadId: existing.thread_id,
+            seq: existing.seq,
+            state: existing.state,
+            revision: existing.revision,
+            conversationId: ctx.conversationId,
+            nextAction: `\u4EFB\u52A1 ${existing.task} \u5DF2\u7ED1\u5B9A\u5F53\u524D\u5BF9\u8BDD\uFF08seq=${existing.seq}, state=${existing.state}\uFF09\uFF0C\u53EF\u76F4\u63A5\u7EE7\u7EED\u534F\u540C\u3002`
+          };
+        }
+        if (existing.state === "running") {
+          const updated = store.rebindGeminiIdWhileRunning(existing.repo, existing.task, existing.seq, ctx.conversationId);
+          return {
+            status: "claimed",
+            task: updated.task,
+            worktree: updated.worktree,
+            threadId: updated.thread_id,
+            previousConversationId: prevConv,
+            conversationId: ctx.conversationId,
+            seq: updated.seq,
+            state: updated.state,
+            revision: updated.revision,
+            nextAction: `\u5DF2\u5C06\u8FD0\u884C\u4E2D\u4EFB\u52A1 ${updated.task} \u6362\u7ED1\u5230\u5F53\u524D\u5BF9\u8BDD\uFF08\u4FDD\u6301 seq=${updated.seq} \u4E0D\u4E2D\u65AD\u540E\u53F0\u8F6E\u6B21\uFF09\uFF1B\u53EF\u8C03\u7528 task_status \u7B49\u5F85\u6536\u655B\u6216 action="steer" \u4E2D\u9014\u63D2\u8BDD\u3002`
+          };
+        }
+        const requestId2 = input.requestId?.trim() || randomUUID();
+        const reserved = store.reserveRun({
+          repo: existing.repo,
+          task: existing.task,
+          expectedSeq: input.expectedSeq ?? existing.seq,
+          requestId: requestId2,
+          actor: "gemini",
+          action: "claim",
+          writer: existing.writer,
+          nextState: existing.state,
+          patch: { gemini_id: ctx.conversationId }
+        });
+        if (reserved.duplicate) {
+          return {
+            status: "duplicate",
+            task: reserved.task.task,
+            seq: reserved.task.seq,
+            state: reserved.task.state,
+            run: reserved.run
+          };
+        }
+        const done = store.finishRun({
+          repo: existing.repo,
+          task: existing.task,
+          seq: reserved.seq,
+          status: "completed",
+          summary: "\u6362\u7ED1\u5230\u5F53\u524D Gemini \u4F1A\u8BDD\u7EE7\u7EED\u5904\u7406"
+        });
+        return {
+          status: "claimed",
+          task: done.task.task,
+          worktree: done.task.worktree,
+          threadId: done.task.thread_id,
+          previousConversationId: prevConv,
+          conversationId: ctx.conversationId,
+          seq: done.task.seq,
+          state: done.task.state,
+          revision: done.task.revision,
+          nextAction: `\u5DF2\u5C06\u4EFB\u52A1 ${done.task.task} \u6362\u7ED1\u5230\u5F53\u524D\u5BF9\u8BDD\uFF08seq=${done.task.seq}, state=${done.task.state}\uFF09\uFF1B\u540E\u7EED\u53EF\u76F4\u63A5 task_status / task_run / task_review\u3002`
+        };
+      }
+      if (input.action === "reopen") {
+        if (!input.task?.trim()) {
+          throw Error("action=reopen \u5FC5\u987B\u663E\u5F0F\u4F20\u5165 task \u6307\u5B9A\u8981\u91CD\u5F00\u7684\u5DF2\u5173\u95ED\u4EFB\u52A1\u53F7\u3002");
+        }
+        if (!existing) {
+          throw Error(`\u672A\u627E\u5230\u4EFB\u52A1 ${taskId}\uFF0C\u65E0\u6CD5\u91CD\u5F00\u3002`);
+        }
+        if (existing.worktree !== ws.worktree) {
+          throw Error(`\u4EFB\u52A1 ${existing.task} \u5DF2\u7ED1\u5B9A\u5DE5\u4F5C\u76EE\u5F55 ${existing.worktree}\uFF0C\u4E0E\u5F53\u524D\u76EE\u5F55 ${ws.worktree} \u4E0D\u7B26\u3002`);
+        }
+        if (existing.state !== "closed") {
+          throw Error(`\u4EFB\u52A1 ${existing.task} \u5F53\u524D\u72B6\u6001\u4E3A ${existing.state}\uFF0C\u5C1A\u672A\u5173\u95ED\uFF0C\u65E0\u9700\u91CD\u5F00\u3002`);
+        }
+        if (input.expectedSeq !== void 0 && existing.seq !== input.expectedSeq) {
+          throw Error(`\u4EFB\u52A1\u5E8F\u53F7\u5DF2\u53D8\u5316\uFF08\u671F\u671B ${input.expectedSeq}\uFF0C\u5F53\u524D ${existing.seq}\uFF0C\u72B6\u6001 ${existing.state}\uFF09\uFF0C\u8BF7\u5148\u5237\u65B0\u72B6\u6001\u3002`);
+        }
+        const reopenSandbox = resolveTaskSandboxConfig(input, existing.sandbox_config, ws.worktree, worktree, this.dbPath);
+        const rev = computeRevision(ws.worktree, existing.base_sha, reopenSandbox.config.extraWritablePaths);
+        let unarchivedThread = false;
+        let unarchiveError;
+        if (existing.thread_id && input.unarchiveThread !== false) {
+          const client2 = this.createClient();
+          try {
+            await client2.threadUnarchive({ threadId: existing.thread_id });
+            unarchivedThread = true;
+          } catch (err) {
+            unarchiveError = err instanceof Error ? err.message : String(err);
+          } finally {
+            await client2.close();
+          }
+        }
+        const requestId2 = input.requestId?.trim() || randomUUID();
+        const reserved = store.reserveRun({
+          repo: existing.repo,
+          task: existing.task,
+          expectedSeq: input.expectedSeq ?? existing.seq,
+          requestId: requestId2,
+          actor: "gemini",
+          action: "reopen",
+          writer: null,
+          nextState: "ready",
+          patch: {
+            gemini_id: ctx.conversationId,
+            fixes: 0,
+            review_kind: "pending",
+            revision: rev.ok ? rev.revision : existing.revision,
+            ...reopenSandbox.serialized !== null ? { sandbox_config: reopenSandbox.serialized } : {}
+          }
+        });
+        if (reserved.duplicate) {
+          return {
+            status: "duplicate",
+            task: reserved.task.task,
+            seq: reserved.task.seq,
+            state: reserved.task.state,
+            run: reserved.run
+          };
+        }
+        const done = store.finishRun({
+          repo: existing.repo,
+          task: existing.task,
+          seq: reserved.seq,
+          status: "completed",
+          summary: unarchivedThread ? "\u91CD\u65B0\u5F00\u542F\u5DF2\u5173\u95ED\u4EFB\u52A1\u5E76\u53D6\u6D88\u5F52\u6863\u539F Codex \u7EBF\u7A0B" : "\u91CD\u65B0\u5F00\u542F\u5DF2\u5173\u95ED\u4EFB\u52A1"
+        });
+        this.panelSnapshotCache.delete(this.taskKey(existing.repo, existing.task));
+        return {
+          status: "reopened",
+          task: done.task.task,
+          worktree: done.task.worktree,
+          threadId: done.task.thread_id,
+          threadUrl: done.task.thread_id ? `codex://threads/${done.task.thread_id}` : null,
+          seq: done.task.seq,
+          state: done.task.state,
+          fixes: done.task.fixes,
+          revision: done.task.revision,
+          unarchivedThread,
+          ...unarchiveError ? { unarchiveError } : {},
+          sandbox: describeSandboxCapabilities(ws.worktree, reopenSandbox.config),
+          conversationId: ctx.conversationId,
+          nextAction: `\u4EFB\u52A1 ${done.task.task} \u5DF2\u91CD\u65B0\u5F00\u542F\u4E3A ready\uFF08seq=${done.task.seq}, fixes=0\uFF09\uFF1B\u53EF\u7528 expectedSeq=${done.task.seq} \u8C03\u7528 task_run \u7EE7\u7EED\u6D3E\u53D1\u3002`
+        };
+      }
+      if (existing) {
+        if (existing.gemini_id && existing.gemini_id !== ctx.conversationId) {
+          throw Error(`\u6B64\u4EFB\u52A1\u5DF2\u7ED1\u5B9A\u5176\u4ED6 Gemini \u4F1A\u8BDD\uFF1B\u82E5\u8981\u5728\u5F53\u524D\u5BF9\u8BDD\u63A5\u7BA1\u6B64\u4EFB\u52A1\uFF0C\u8BF7\u8C03\u7528 task_run(task="${existing.task}", action="claim") \u6362\u7ED1\u5230\u5F53\u524D\u4F1A\u8BDD\u3002`);
+        }
+        if (existing.worktree !== ws.worktree) {
+          throw Error(`\u4EFB\u52A1 ${existing.task} \u5DF2\u7ED1\u5B9A\u5DE5\u4F5C\u76EE\u5F55 ${existing.worktree}\uFF0C\u4E0E\u5F53\u524D\u76EE\u5F55 ${ws.worktree} \u4E0D\u7B26\u3002`);
+        }
+        if (existing.state === "closed") {
+          throw Error(`\u4EFB\u52A1 ${existing.task} \u5DF2\u5173\u95ED\uFF1B\u5982\u9700\u5728\u539F\u7EBF\u7A0B\u91CD\u65B0\u5F00\u542F\uFF0C\u8BF7\u8C03\u7528 task_run(task="${existing.task}", action="reopen")\uFF0C\u6216\u4F7F\u7528\u65B0\u4EFB\u52A1\u53F7\u3002`);
+        }
+      }
+      if (input.action === "steer") {
+        if (!existing) {
+          throw Error(`\u672A\u627E\u5230\u4EFB\u52A1 ${taskId}\uFF0C\u65E0\u6CD5\u4E2D\u9014\u63D2\u8BDD\u3002`);
+        }
+        const steerText = (input.prompt ?? input.goal)?.trim();
+        if (!steerText) {
+          throw Error("action=steer \u5FC5\u987B\u4F20\u5165 prompt \u6216 goal \u4F5C\u4E3A\u4E2D\u9014\u8865\u5145\u6307\u4EE4\u3002");
+        }
+        const key = this.taskKey(existing.repo, existing.task);
+        const session = this.activeTurns.get(key);
+        if (!session || session.isSettled()) {
+          throw Error(
+            existing.state === "running" ? "\u5F53\u524D\u4EFB\u52A1\u6CA1\u6709\u7531\u672C MCP \u8FDB\u7A0B\u6258\u7BA1\u7684\u6D3B\u8DC3\u8FDE\u63A5\uFF08\u53EF\u80FD\u5DF2\u91CD\u542F\u6216\u5728\u684C\u9762\u7AEF\u8FD0\u884C\uFF09\uFF0C\u65E0\u6CD5\u4F7F\u7528 turn/steer \u4E2D\u9014\u63D2\u8BDD\uFF1B\u8BF7\u7B49\u5F85\u5B8C\u6210\u6216\u5148 task_pause \u518D\u7EED\u6D3E\u3002" : `\u4EFB\u52A1 ${existing.task} \u5F53\u524D\u4E0D\u5728\u8FD0\u884C\u4E2D\uFF08state=${existing.state}\uFF09\uFF0C\u8BF7\u76F4\u63A5\u8C03\u7528 task_run(action="implement"|"resume"|"analyze") \u53D1\u8D77\u65B0\u4E00\u8F6E\u3002`
+          );
+        }
+        const steered = await session.steer(steerText);
+        return {
+          status: "steered",
+          task: existing.task,
+          threadId: session.threadId,
+          turnId: steered.turnId,
+          seq: existing.seq,
+          state: existing.state,
+          steeredText: steerText,
+          ...session.getActivitySnapshot(),
+          nextAction: `\u5DF2\u5C06\u8865\u5145\u6307\u4EE4\u6CE8\u5165\u6B63\u5728\u8FD0\u884C\u7684 Codex \u8F6E\u6B21\uFF08turnId=${steered.turnId}\uFF09\uFF1B\u7EE7\u7EED\u7B49\u5F85\u5B8C\u6210\u5373\u53EF\u3002`
+        };
       }
       const resolvedSandbox = resolveTaskSandboxConfig(input, existing?.sandbox_config, ws.worktree, worktree, this.dbPath);
       const sandboxCfg = resolvedSandbox.config;
       const expectedThreadCwd = sandboxCfg.workspaceRoot ?? ws.worktree;
+      const otherRunning = store.listActiveTasksByWorktree(ws.worktree).filter((t) => t.task !== taskId && t.state === "running");
+      const myExtras = new Set(sandboxCfg.extraWritablePaths);
+      const overlappingExtras = [];
+      if (myExtras.size > 0 && input.action !== "analyze") {
+        for (const other of otherRunning) {
+          const otherExtras = parseSandboxConfig(other.sandbox_config).extraWritablePaths;
+          const overlap = otherExtras.filter((p) => myExtras.has(p));
+          if (overlap.length) overlappingExtras.push({ task: other.task, paths: overlap });
+        }
+      }
+      const concurrencyMeta = otherRunning.length > 0 ? {
+        concurrentRunningTasks: otherRunning.map((t) => ({ task: t.task, title: t.title, writer: t.writer })),
+        ...overlappingExtras.length ? {
+          overlapWarning: `\u6CE8\u610F\uFF1A\u4E0E\u6B63\u5728\u8FD0\u884C\u7684\u4EFB\u52A1\u5B58\u5728\u91CD\u53E0\u7684 extraWritablePaths\uFF1A${overlappingExtras.map((o) => `${o.task}(${o.paths.join(", ")})`).join("\uFF1B")}\uFF0C\u8BF7\u786E\u8BA4\u5404\u81EA\u4FEE\u6539\u4E92\u4E0D\u51B2\u7A81\u3002`
+        } : {}
+      } : {};
       if (input.action === "takeover") {
         const rev = computeRevision(ws.worktree, existing?.base_sha ?? ws.headSha, sandboxCfg.extraWritablePaths);
         const brief = serializeBrief(input, existing?.brief);
@@ -24731,6 +25870,7 @@ var CodeBatonService = class {
           action: input.action,
           promptText,
           explicitProjectId: input.projectId,
+          model: input.model,
           effort: input.effort,
           waitSeconds: input.waitSeconds ?? MAX_DISPATCH_WAIT_SECONDS,
           idleTimeoutSeconds: input.idleTimeoutSeconds,
@@ -24741,13 +25881,142 @@ var CodeBatonService = class {
           previousReviewKind
         });
         handedOff = outcome.handedOff;
-        return outcome.result;
+        return { ...outcome.result, ...concurrencyMeta };
       } finally {
         if (!handedOff) await client.close();
       }
     } finally {
       store.close();
     }
+  }
+  async pauseTaskRecord(store, existing, opts) {
+    if (existing.state === "closed") {
+      throw Error(`\u4EFB\u52A1 ${existing.task} \u5DF2\u5173\u95ED\uFF0C\u4E0D\u80FD\u518D\u6B21\u6682\u505C\u3002`);
+    }
+    const requestId = opts.requestId?.trim() || randomUUID();
+    const reserved = store.reserveRun({
+      repo: existing.repo,
+      task: existing.task,
+      expectedSeq: opts.expectedSeq,
+      requestId,
+      actor: opts.actor,
+      action: "pause",
+      writer: null,
+      nextState: "paused",
+      allowWhileRunning: true
+    });
+    if (reserved.duplicate) {
+      return {
+        status: "duplicate",
+        task: reserved.task.task,
+        seq: reserved.task.seq,
+        state: reserved.task.state,
+        run: reserved.run
+      };
+    }
+    let interruptedTurnId = null;
+    let confirmedStopped = true;
+    let latestTurnId = existing.last_turn;
+    try {
+      const key = this.taskKey(existing.repo, existing.task);
+      const activeSession = this.activeTurns.get(key);
+      if (activeSession) {
+        interruptedTurnId = opts.turnId ?? activeSession.turnId;
+        const stopped = await activeSession.interrupt();
+        confirmedStopped = stopped.confirmedStopped;
+        if (stopped.latestTurnId) latestTurnId = stopped.latestTurnId;
+      } else if (existing.thread_id) {
+        const client = this.createClient();
+        try {
+          const page = await client.threadTurnsList({
+            threadId: existing.thread_id,
+            sortDirection: "desc",
+            limit: 1
+          });
+          const latest = (page.data ?? page.turns)?.[0];
+          if (latest?.id) latestTurnId = latest.id;
+          const latestIsActive = Boolean(latest?.status && ACTIVE_TURN_STATUSES2.has(latest.status));
+          if (!latestIsActive) {
+            confirmedStopped = true;
+            if (opts.turnId && latest?.id === opts.turnId) {
+              interruptedTurnId = opts.turnId;
+            }
+          } else {
+            const targetTurn = opts.turnId ?? latest.id;
+            interruptedTurnId = targetTurn;
+            try {
+              await client.turnInterrupt({ threadId: existing.thread_id, turnId: targetTurn });
+            } catch (err) {
+              if (!isTurnAlreadyStoppedError(err)) {
+                throw err;
+              }
+            }
+            const deadline = Date.now() + this.interruptTimeoutMs;
+            confirmedStopped = false;
+            while (Date.now() < deadline) {
+              const check2 = await client.threadTurnsList({
+                threadId: existing.thread_id,
+                sortDirection: "desc",
+                limit: 1
+              });
+              const cur = (check2.data ?? check2.turns)?.[0];
+              if (cur?.id) latestTurnId = cur.id;
+              if (!cur?.status || !ACTIVE_TURN_STATUSES2.has(cur.status)) {
+                confirmedStopped = true;
+                break;
+              }
+              await sleep2(Math.min(this.pollIntervalMs, 250));
+            }
+          }
+          await client.threadUnsubscribe({ threadId: existing.thread_id }).catch(() => {
+          });
+        } finally {
+          await client.close();
+        }
+      }
+    } catch (err) {
+      store.finishRun({
+        repo: existing.repo,
+        task: existing.task,
+        seq: reserved.seq,
+        status: "unverified",
+        turnId: interruptedTurnId ?? latestTurnId,
+        summary: err instanceof Error ? err.message : String(err),
+        taskPatch: {
+          state: "paused",
+          writer: null,
+          ...latestTurnId ? { last_turn: latestTurnId } : {}
+        }
+      });
+      throw err;
+    }
+    const sandboxCfg = parseSandboxConfig(existing.sandbox_config);
+    const rev = computeRevision(existing.worktree, existing.base_sha, sandboxCfg.extraWritablePaths);
+    const done = store.finishRun({
+      repo: existing.repo,
+      task: existing.task,
+      seq: reserved.seq,
+      status: confirmedStopped ? "completed" : "unverified",
+      turnId: interruptedTurnId ?? latestTurnId,
+      summary: opts.reason ?? (confirmedStopped ? "\u5DF2\u6682\u505C\u5E76\u786E\u8BA4\u505C\u6B62" : "\u5DF2\u7981\u6B62\u65B0\u6D3E\u53D1\uFF0C\u4F46\u4E2D\u65AD\u72B6\u6001\u5F85\u6838\u5B9E"),
+      taskPatch: {
+        state: "paused",
+        writer: null,
+        ...latestTurnId ? { last_turn: latestTurnId } : {},
+        ...rev.ok ? { revision: rev.revision } : {}
+      }
+    });
+    return {
+      status: confirmedStopped ? "paused" : "pause_unverified",
+      task: done.task.task,
+      worktree: done.task.worktree,
+      threadId: done.task.thread_id,
+      interruptedTurnId,
+      confirmedStopped,
+      seq: done.task.seq,
+      state: done.task.state,
+      nextAction: confirmedStopped ? `\u4EFB\u52A1\u5DF2\u5B89\u5168\u6682\u505C\uFF08seq=${done.task.seq}\uFF09\uFF1B\u53EF\u7528 expectedSeq=${done.task.seq} \u8C03\u7528 task_run(action="resume") \u7EED\u6D3E\uFF0C\u6216\u8C03\u7528 task_run(action="takeover") \u5207\u5355\u7AEF\u6A21\u5F0F\u3002` : `\u4E2D\u65AD\u72B6\u6001\u5F85\u6838\u5B9E\uFF1B\u8BF7\u8C03\u7528 task_status(task="${done.task.task}") \u786E\u8BA4\u7EBF\u7A0B\u5DF2\u505C\u6B62\u3002`
+    };
   }
   async taskPause(input, rawContext) {
     const ctx = context.parse(rawContext);
@@ -24758,13 +26027,390 @@ var CodeBatonService = class {
       const existing = store.getTask(ws.repo, input.task);
       if (!existing) throw Error(`\u672A\u627E\u5230\u4EFB\u52A1 ${input.task}\u3002`);
       if (existing.gemini_id && existing.gemini_id !== ctx.conversationId) {
-        throw Error("\u6B64\u4EFB\u52A1\u5DF2\u7ED1\u5B9A\u5176\u4ED6 Gemini \u4F1A\u8BDD\u3002");
+        throw Error(`\u6B64\u4EFB\u52A1\u5DF2\u7ED1\u5B9A\u5176\u4ED6 Gemini \u4F1A\u8BDD\uFF1B\u82E5\u8981\u5728\u5F53\u524D\u5BF9\u8BDD\u63A5\u7BA1\u6B64\u4EFB\u52A1\uFF0C\u8BF7\u8C03\u7528 task_run(task="${existing.task}", action="claim") \u6362\u7ED1\u5230\u5F53\u524D\u4F1A\u8BDD\u3002`);
       }
       if (existing.worktree !== ws.worktree) {
         throw Error("\u4EFB\u52A1\u5DE5\u4F5C\u76EE\u5F55\u4E0E\u5F53\u524D\u5DE5\u4F5C\u533A\u4E0D\u5339\u914D\u3002");
       }
+      return await this.pauseTaskRecord(store, existing, {
+        expectedSeq: input.expectedSeq,
+        turnId: input.turnId,
+        reason: input.reason,
+        requestId: input.requestId,
+        actor: "gemini"
+      });
+    } finally {
+      store.close();
+    }
+  }
+  /**
+   * App-only read-only task list for the CodeBaton right side pane.
+   * Never creates SQLite DB and never acquires a Codex writer lock.
+   */
+  listPanelTasks(rawContext) {
+    const parsedCtx = rawContext ? context.safeParse(rawContext) : null;
+    const ctx = parsedCtx?.success ? parsedCtx.data : null;
+    let roots = null;
+    if (ctx) {
+      try {
+        roots = expandLookupRoots(ctx.workspacePaths);
+      } catch {
+        roots = new Set(ctx.workspacePaths);
+      }
+    }
+    const rows = listAllTasksReadOnly(this.dbPath);
+    const items = rows.map((row) => {
+      const key = this.taskKey(row.repo, row.task);
+      const session = this.activeTurns.get(key);
+      const isLiveHosted = Boolean(session && !session.isSettled());
+      const latestRun = readLatestRunReadOnly(this.dbPath, row.repo, row.task);
+      const sandboxCfg = parseSandboxConfig(row.sandbox_config);
+      return {
+        repo: row.repo,
+        task: row.task,
+        title: row.title,
+        worktree: row.worktree,
+        branch: row.branch,
+        state: row.state,
+        writer: row.writer,
+        seq: row.seq,
+        fixes: row.fixes,
+        reviewKind: row.review_kind,
+        threadId: row.thread_id,
+        lastTurn: row.last_turn,
+        isLiveHosted,
+        isCurrentConversation: Boolean(ctx && row.gemini_id === ctx.conversationId),
+        isCurrentWorkspace: Boolean(roots && roots.has(row.worktree)),
+        lastRunStatus: latestRun?.status ?? null,
+        lastRunAction: latestRun?.action ?? null,
+        lastRunSummary: formatRunSummaryForStatus(latestRun?.summary ?? null),
+        sandbox: describeSandboxCapabilities(row.worktree, sandboxCfg)
+      };
+    });
+    const stateWeight = (s) => {
+      switch (s) {
+        case "running":
+          return 0;
+        case "review":
+          return 1;
+        case "paused":
+          return 2;
+        case "ready":
+          return 3;
+        case "passed":
+          return 4;
+        case "closed":
+          return 5;
+      }
+    };
+    items.sort((a, b) => {
+      if (a.isCurrentConversation !== b.isCurrentConversation) return a.isCurrentConversation ? -1 : 1;
+      if (a.isLiveHosted !== b.isLiveHosted) return a.isLiveHosted ? -1 : 1;
+      const aActive = a.state !== "closed";
+      const bActive = b.state !== "closed";
+      if (aActive !== bActive) return aActive ? -1 : 1;
+      if (a.isCurrentWorkspace !== b.isCurrentWorkspace) return a.isCurrentWorkspace ? -1 : 1;
+      const sw = stateWeight(a.state) - stateWeight(b.state);
+      if (sw !== 0) return sw;
+      return b.seq - a.seq;
+    });
+    return {
+      tasks: items,
+      currentConversationId: ctx?.conversationId ?? null,
+      currentWorkspaces: ctx?.workspacePaths ?? []
+    };
+  }
+  /**
+   * Read-only full panel snapshot for `open_codex_panel` and app-only `app_panel_detail`.
+   * Strictly read-only: NEVER calls `thread/resume`, NEVER mutates SQLite.
+   */
+  async getPanelDetail(input = {}, rawContext) {
+    const listed = this.listPanelTasks(rawContext);
+    const allRows = listAllTasksReadOnly(this.dbPath);
+    let chosenItem;
+    if (input.repo && input.task) {
+      chosenItem = listed.tasks.find((t) => t.repo === input.repo && t.task === input.task);
+    } else if (input.task) {
+      chosenItem = listed.tasks.find((t) => t.task === input.task);
+    } else {
+      chosenItem = listed.tasks[0];
+    }
+    if (!chosenItem) {
+      return {
+        empty: true,
+        generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+        tasks: listed.tasks,
+        selected: null,
+        hint: input.task ? `\u672A\u5728\u672C\u5730\u4EFB\u52A1\u5E93\u4E2D\u627E\u5230\u4EFB\u52A1 ${input.task}\u3002\u53EF\u5728\u5BF9\u8BDD\u4E2D\u5411 CodeBaton \u6D3E\u53D1\u6216\u7ED1\u5B9A\u4EFB\u52A1\u540E\u5237\u65B0\u67E5\u770B\u3002` : "\u5F53\u524D\u6682\u65E0 CodeBaton \u534F\u540C\u4EFB\u52A1\u3002\u4F60\u53EF\u4EE5\u5728\u5BF9\u8BDD\u4E2D\u663E\u5F0F\u8981\u6C42\u8C03\u7528 Codex\uFF0C\u6216\u7ED1\u5B9A\u5DF2\u6709 Codex \u7EBF\u7A0B\u540E\u5728\u6B64\u5B9E\u65F6\u67E5\u770B\u8BE6\u60C5\u3002"
+      };
+    }
+    const row = allRows.find((r) => r.repo === chosenItem.repo && r.task === chosenItem.task);
+    const key = this.taskKey(row.repo, row.task);
+    const session = this.activeTurns.get(key);
+    const isLiveHosted = Boolean(session && !session.isSettled());
+    const live = isLiveHosted ? session.getLiveTelemetry() : null;
+    const retained = !live ? this.recentTelemetry.get(key) ?? null : null;
+    const sandboxCfg = parseSandboxConfig(row.sandbox_config);
+    const activeSandboxMode = isLiveHosted && session?.action === "analyze" ? "read-only" : "workspace-write";
+    const sandbox = describeSandboxCapabilities(row.worktree, sandboxCfg, activeSandboxMode);
+    const rawRuns = listRunsReadOnly(this.dbPath, row.repo, row.task);
+    const pendingReject = extractPendingRejectFromRuns(rawRuns);
+    const cached2 = this.panelSnapshotCache.get(key);
+    const useLightweight = Boolean(
+      input.lightweight && isLiveHosted && cached2 && Date.now() - cached2.cachedAtMs < 6e4
+    );
+    let currentRevision = null;
+    let revisionChanged = false;
+    let revisionError = null;
+    let workspaceDiff = null;
+    let turns = [];
+    let threadEffort = session?.threadEffort ?? null;
+    let effectiveEffort = session?.effectiveEffort ?? null;
+    let lastTurn = row.last_turn;
+    let turnStatus = null;
+    let changedSinceCheckpoint = false;
+    let codexReadError = null;
+    let needsReconcile = false;
+    if (useLightweight && cached2) {
+      currentRevision = cached2.currentRevision;
+      revisionChanged = cached2.revisionChanged;
+      revisionError = cached2.revisionError;
+      workspaceDiff = input.includeDiff === false ? null : cached2.workspaceDiff;
+      turns = cached2.turns;
+      threadEffort = threadEffort ?? cached2.threadEffort;
+      effectiveEffort = effectiveEffort ?? cached2.effectiveEffort;
+      lastTurn = cached2.lastTurn ?? lastTurn;
+      turnStatus = cached2.turnStatus;
+      changedSinceCheckpoint = cached2.changedSinceCheckpoint;
+      needsReconcile = false;
+      codexReadError = cached2.codexReadError;
+    } else {
+      const rev = row.worktree && existsSync4(row.worktree) ? computeRevision(row.worktree, row.base_sha, sandboxCfg.extraWritablePaths) : null;
+      currentRevision = rev?.ok ? rev.revision : null;
+      revisionChanged = row.revision ? rev?.ok ? rev.revision !== row.revision : true : false;
+      revisionError = rev && !rev.ok ? rev.reason : null;
+      workspaceDiff = input.includeDiff === false ? null : collectWorkspaceDiffSummary(row.worktree, row.base_sha, sandboxCfg.extraWritablePaths);
+      const turnsLimit = Math.min(Math.max(1, Math.trunc(input.turns ?? (input.compactForModel ? 3 : 6))), 10);
+      if (row.thread_id) {
+        const client = this.createClient();
+        try {
+          const { thread } = await client.threadRead({ threadId: row.thread_id, includeTurns: false });
+          if (!threadEffort) threadEffort = thread.reasoningEffort ?? null;
+          if (!effectiveEffort) effectiveEffort = threadEffort;
+          const page = await client.threadTurnsList({
+            threadId: row.thread_id,
+            sortDirection: "desc",
+            limit: turnsLimit,
+            itemsView: "full"
+          });
+          const fetched = page.data ?? page.turns ?? [];
+          turns = fetched.map(summarizeTurnForPanel);
+          const latest = fetched[0];
+          if (latest?.id) {
+            lastTurn = latest.id;
+            turnStatus = latest.status ?? null;
+            changedSinceCheckpoint = row.last_turn !== null ? latest.id !== row.last_turn : true;
+            if (row.state === "running" && !isLiveHosted && turnStatus && !ACTIVE_TURN_STATUSES2.has(turnStatus)) {
+              needsReconcile = true;
+            }
+          }
+        } catch (err) {
+          codexReadError = err instanceof Error ? err.message : String(err);
+        } finally {
+          await client.close().catch(() => {
+          });
+        }
+      }
+      this.panelSnapshotCache.delete(key);
+      this.panelSnapshotCache.set(key, {
+        cachedAtMs: Date.now(),
+        turns,
+        workspaceDiff,
+        threadEffort,
+        effectiveEffort,
+        lastTurn,
+        turnStatus,
+        changedSinceCheckpoint,
+        needsReconcile,
+        currentRevision,
+        revisionChanged,
+        revisionError,
+        codexReadError
+      });
+      if (this.panelSnapshotCache.size > 20) {
+        const oldest = this.panelSnapshotCache.keys().next().value;
+        if (oldest !== void 0) this.panelSnapshotCache.delete(oldest);
+      }
+    }
+    const turnById = new Map(turns.map((t) => [t.turnId, t]));
+    const batonRuns = rawRuns.map((r) => {
+      let pendingIssuesCount = 0;
+      if (r.summary?.startsWith(PENDING_REJECT_PREFIX)) {
+        try {
+          const parsed = JSON.parse(r.summary.slice(PENDING_REJECT_PREFIX.length));
+          pendingIssuesCount = Array.isArray(parsed.issues) ? parsed.issues.length : 0;
+        } catch {
+        }
+      }
+      const matchedTurn = r.turn_id ? turnById.get(r.turn_id) : void 0;
+      const uuidV7Iso = !r.started_at && !matchedTurn?.startedAt ? extractUuidV7TimestampIso(r.turn_id) : null;
+      const startedAt = r.started_at ?? (matchedTurn?.startedAt ? new Date(matchedTurn.startedAt).toISOString() : null) ?? uuidV7Iso;
+      const finishedAt = r.finished_at ?? (matchedTurn?.completedAt ? new Date(matchedTurn.completedAt).toISOString() : null);
+      let durationMs = null;
+      if (startedAt && finishedAt) {
+        const diff = Date.parse(finishedAt) - Date.parse(startedAt);
+        if (Number.isFinite(diff) && diff >= 0) durationMs = diff;
+      } else if (matchedTurn?.durationMs != null) {
+        durationMs = matchedTurn.durationMs;
+      }
+      const runTokenUsage = isLiveHosted && session?.seq === r.seq && live?.tokenUsage ? live.tokenUsage : parsePersistedTokenUsage(r.token_usage);
+      return {
+        seq: r.seq,
+        actor: r.actor,
+        action: r.action,
+        status: r.status,
+        turnId: r.turn_id,
+        summary: formatRunSummaryForStatus(r.summary),
+        startedAt,
+        finishedAt,
+        durationMs,
+        tokenUsage: runTokenUsage,
+        ...pendingIssuesCount > 0 ? { pendingIssuesCount } : {}
+      };
+    });
+    const latestRun = batonRuns.at(-1) ?? null;
+    const turnTokenById = /* @__PURE__ */ new Map();
+    for (const r of batonRuns) {
+      if (r.turnId && r.tokenUsage) turnTokenById.set(r.turnId, r.tokenUsage);
+    }
+    if (live?.turnId && live.tokenUsage) {
+      turnTokenById.set(live.turnId, live.tokenUsage);
+    }
+    const enrichedTurns = turns.map((t) => ({
+      ...t,
+      tokenUsage: turnTokenById.get(t.turnId) ?? null
+    }));
+    const latestPersistedTokenUsage = [...batonRuns].reverse().find((r) => r.tokenUsage !== null)?.tokenUsage ?? null;
+    const selected = {
+      repo: row.repo,
+      task: row.task,
+      title: row.title,
+      worktree: row.worktree,
+      branch: row.branch,
+      baseSha: row.base_sha,
+      state: row.state,
+      writer: row.writer,
+      seq: row.seq,
+      fixes: row.fixes,
+      maxFixes: MAX_FIX_ROUNDS,
+      reviewKind: row.review_kind,
+      threadId: row.thread_id,
+      threadUrl: row.thread_id ? `codex://threads/${row.thread_id}` : null,
+      projectId: row.project_id,
+      threadEffort,
+      effectiveEffort,
+      lastTurn,
+      turnStatus,
+      changedSinceCheckpoint,
+      needsReconcile,
+      revision: row.revision,
+      currentRevision,
+      revisionChanged,
+      revisionError,
+      sandbox,
+      brief: parseBriefSafe(row.brief),
+      evidence: row.evidence,
+      pendingIssues: pendingReject?.issues ?? null,
+      pendingEvidence: pendingReject?.evidence ?? null,
+      lastRunStatus: latestRun?.status ?? null,
+      lastRunAction: latestRun?.action ?? null,
+      lastRunSummary: latestRun?.summary ?? null,
+      isLiveHosted,
+      live,
+      plan: live?.plan ?? (retained && (!lastTurn || retained.turnId === lastTurn) ? retained.plan : null),
+      tokenUsage: live?.tokenUsage ?? (retained && (!lastTurn || retained.turnId === lastTurn) ? retained.tokenUsage : null) ?? latestPersistedTokenUsage,
+      liveEvents: live?.events ?? (retained && (!lastTurn || retained.turnId === lastTurn) ? retained.events : []),
+      batonRuns,
+      turns: enrichedTurns,
+      workspaceDiff,
+      diffDeferred: false,
+      codexReadError
+    };
+    const payload = {
+      empty: false,
+      generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      tasks: listed.tasks,
+      selected
+    };
+    if (input.compactForModel && selected.workspaceDiff) {
+      const approxBytes = Buffer.byteLength(JSON.stringify(payload), "utf8");
+      if (approxBytes > 3e5) {
+        selected.workspaceDiff = {
+          ...selected.workspaceDiff,
+          files: selected.workspaceDiff.files.map((f) => ({ ...f, diffPreview: null }))
+        };
+        selected.diffDeferred = true;
+      }
+    }
+    return payload;
+  }
+  /**
+   * App-only safe pause action triggered from the right side pane confirm button.
+   * Enforces expectedSeq and rejects closed tasks just like task_pause.
+   */
+  async pausePanelTask(input) {
+    const store = TaskStore.open(this.dbPath);
+    try {
+      const existing = store.getTask(input.repo, input.task);
+      if (!existing) throw Error(`\u672A\u627E\u5230\u4EFB\u52A1 ${input.task}\u3002`);
+      this.panelSnapshotCache.delete(this.taskKey(existing.repo, existing.task));
+      return await this.pauseTaskRecord(store, existing, {
+        expectedSeq: input.expectedSeq,
+        reason: input.reason ?? "\u7528\u6237\u5728\u53F3\u4FA7\u8BE6\u60C5\u9762\u677F\u624B\u52A8\u6682\u505C",
+        requestId: input.requestId,
+        actor: "human"
+      });
+    } finally {
+      store.close();
+    }
+  }
+  /**
+   * App-only live mid-turn steer triggered from the CodeBaton right side pane.
+   */
+  async steerPanelTask(input) {
+    const text = input.text?.trim();
+    if (!text) throw Error("\u8865\u5145\u6307\u4EE4\u4E0D\u80FD\u4E3A\u7A7A\u3002");
+    const key = this.taskKey(input.repo, input.task);
+    const session = this.activeTurns.get(key);
+    if (!session || session.isSettled()) {
+      throw Error("\u5F53\u524D\u4EFB\u52A1\u6CA1\u6709\u7531\u672C MCP \u8FDB\u7A0B\u6258\u7BA1\u7684\u6D3B\u8DC3\u8F6E\u6B21\uFF0C\u65E0\u6CD5\u4E2D\u9014\u63D2\u8BDD\u3002");
+    }
+    const steered = await session.steer(text);
+    return {
+      status: "steered",
+      task: input.task,
+      threadId: session.threadId,
+      turnId: steered.turnId,
+      seq: session.seq,
+      steeredText: text
+    };
+  }
+  /**
+   * App-only confirm-gated close action from the right side pane.
+   */
+  async closePanelTask(input) {
+    const store = TaskStore.open(this.dbPath);
+    try {
+      const existing = store.getTask(input.repo, input.task);
+      if (!existing) throw Error(`\u672A\u627E\u5230\u4EFB\u52A1 ${input.task}\u3002`);
       if (existing.state === "closed") {
-        throw Error(`\u4EFB\u52A1 ${existing.task} \u5DF2\u5173\u95ED\uFF0C\u4E0D\u80FD\u518D\u6B21\u6682\u505C\u3002`);
+        throw Error(`\u4EFB\u52A1 ${existing.task} \u5DF2\u5173\u95ED\u3002`);
+      }
+      if (existing.state === "running") {
+        throw Error("\u4EFB\u52A1\u4ECD\u5728\u6267\u884C\u4E2D\uFF0C\u8BF7\u5148\u505C\u6B62 Codex \u6216\u7B49\u5F85\u5B8C\u6210\u540E\u518D\u5173\u95ED\u3002");
+      }
+      if (existing.seq !== input.expectedSeq) {
+        throw Error(`\u4EFB\u52A1\u5E8F\u53F7\u5DF2\u53D8\u5316\uFF08\u671F\u671B ${input.expectedSeq}\uFF0C\u5F53\u524D ${existing.seq}\uFF0C\u72B6\u6001 ${existing.state}\uFF09\uFF0C\u8BF7\u5148\u5237\u65B0\u72B6\u6001\u3002`);
       }
       const requestId = input.requestId?.trim() || randomUUID();
       const reserved = store.reserveRun({
@@ -24772,127 +26418,142 @@ var CodeBatonService = class {
         task: existing.task,
         expectedSeq: input.expectedSeq,
         requestId,
-        actor: "gemini",
-        action: "pause",
+        actor: "human",
+        action: "review",
         writer: null,
-        nextState: "paused",
-        allowWhileRunning: true
+        nextState: "closed"
       });
       if (reserved.duplicate) {
-        return {
-          status: "duplicate",
-          task: reserved.task.task,
-          seq: reserved.task.seq,
-          state: reserved.task.state,
-          run: reserved.run
-        };
+        return { status: "duplicate", task: reserved.task.task, seq: reserved.task.seq, state: reserved.task.state };
       }
-      let interruptedTurnId = null;
-      let confirmedStopped = true;
-      let latestTurnId = existing.last_turn;
-      try {
-        const key = this.taskKey(existing.repo, existing.task);
-        const activeSession = this.activeTurns.get(key);
-        if (activeSession) {
-          interruptedTurnId = input.turnId ?? activeSession.turnId;
-          const stopped = await activeSession.interrupt();
-          confirmedStopped = stopped.confirmedStopped;
-          if (stopped.latestTurnId) latestTurnId = stopped.latestTurnId;
-        } else if (existing.thread_id) {
-          const client = this.createClient();
-          try {
-            const page = await client.threadTurnsList({
-              threadId: existing.thread_id,
-              sortDirection: "desc",
-              limit: 1
-            });
-            const latest = (page.data ?? page.turns)?.[0];
-            if (latest?.id) latestTurnId = latest.id;
-            const latestIsActive = Boolean(latest?.status && ACTIVE_TURN_STATUSES2.has(latest.status));
-            if (!latestIsActive) {
-              confirmedStopped = true;
-              if (input.turnId && latest?.id === input.turnId) {
-                interruptedTurnId = input.turnId;
-              }
-            } else {
-              const targetTurn = input.turnId ?? latest.id;
-              interruptedTurnId = targetTurn;
-              try {
-                await client.turnInterrupt({ threadId: existing.thread_id, turnId: targetTurn });
-              } catch (err) {
-                if (!isTurnAlreadyStoppedError(err)) {
-                  throw err;
-                }
-              }
-              const deadline = Date.now() + 5e3;
-              confirmedStopped = false;
-              while (Date.now() < deadline) {
-                const check2 = await client.threadTurnsList({
-                  threadId: existing.thread_id,
-                  sortDirection: "desc",
-                  limit: 1
-                });
-                const cur = (check2.data ?? check2.turns)?.[0];
-                if (cur?.id) latestTurnId = cur.id;
-                if (!cur?.status || !ACTIVE_TURN_STATUSES2.has(cur.status)) {
-                  confirmedStopped = true;
-                  break;
-                }
-                await sleep2(Math.min(this.pollIntervalMs, 250));
-              }
-            }
-            await client.threadUnsubscribe({ threadId: existing.thread_id }).catch(() => {
-            });
-          } finally {
-            await client.close();
-          }
-        }
-      } catch (err) {
-        store.finishRun({
-          repo: existing.repo,
-          task: existing.task,
-          seq: reserved.seq,
-          status: "unverified",
-          turnId: interruptedTurnId ?? latestTurnId,
-          summary: err instanceof Error ? err.message : String(err),
-          taskPatch: {
-            state: "paused",
-            writer: null,
-            ...latestTurnId ? { last_turn: latestTurnId } : {}
-          }
-        });
-        throw err;
-      }
-      const sandboxCfg = parseSandboxConfig(existing.sandbox_config);
-      const rev = computeRevision(existing.worktree, existing.base_sha, sandboxCfg.extraWritablePaths);
       const done = store.finishRun({
         repo: existing.repo,
         task: existing.task,
         seq: reserved.seq,
-        status: confirmedStopped ? "completed" : "unverified",
-        turnId: interruptedTurnId ?? latestTurnId,
-        summary: input.reason ?? (confirmedStopped ? "\u5DF2\u6682\u505C\u5E76\u786E\u8BA4\u505C\u6B62" : "\u5DF2\u7981\u6B62\u65B0\u6D3E\u53D1\uFF0C\u4F46\u4E2D\u65AD\u72B6\u6001\u5F85\u6838\u5B9E"),
+        status: "completed",
+        summary: `close:${input.evidence ?? "\u7528\u6237\u5728 CodeBaton \u9762\u677F\u5173\u95ED\u5E76\u5F52\u6863"}`,
         taskPatch: {
-          state: "paused",
+          state: "closed",
           writer: null,
-          ...latestTurnId ? { last_turn: latestTurnId } : {},
-          ...rev.ok ? { revision: rev.revision } : {}
+          ...input.evidence ? { evidence: input.evidence } : {}
         }
       });
+      this.panelSnapshotCache.delete(this.taskKey(existing.repo, existing.task));
+      let archivedThread = false;
+      let archiveError;
+      if (existing.thread_id && input.archiveThread !== false) {
+        const client = this.createClient();
+        try {
+          await client.threadArchive({ threadId: existing.thread_id });
+          archivedThread = true;
+        } catch (err) {
+          archiveError = err instanceof Error ? err.message : String(err);
+        } finally {
+          await client.close();
+        }
+      }
       return {
-        status: confirmedStopped ? "paused" : "pause_unverified",
+        status: "closed",
         task: done.task.task,
-        worktree: done.task.worktree,
-        threadId: done.task.thread_id,
-        interruptedTurnId,
-        confirmedStopped,
         seq: done.task.seq,
         state: done.task.state,
-        nextAction: confirmedStopped ? `\u4EFB\u52A1\u5DF2\u5B89\u5168\u6682\u505C\uFF08seq=${done.task.seq}\uFF09\uFF1B\u53EF\u7528 expectedSeq=${done.task.seq} \u8C03\u7528 task_run(action="resume") \u7EED\u6D3E\uFF0C\u6216\u8C03\u7528 task_run(action="takeover") \u5207\u5355\u7AEF\u6A21\u5F0F\u3002` : `\u4E2D\u65AD\u72B6\u6001\u5F85\u6838\u5B9E\uFF1B\u8BF7\u8C03\u7528 task_status(task="${done.task.task}") \u786E\u8BA4\u7EBF\u7A0B\u5DF2\u505C\u6B62\u3002`
+        archivedThread,
+        ...archiveError ? { archiveError } : {}
       };
     } finally {
       store.close();
     }
+  }
+  /**
+   * App-only 1-click reconciliation when a detached `running` task's Codex turn already finished.
+   */
+  async reconcilePanelTask(input) {
+    const key = this.taskKey(input.repo, input.task);
+    const activeSession = this.activeTurns.get(key);
+    if (activeSession && !activeSession.isSettled()) {
+      return {
+        status: "still_running",
+        task: input.task,
+        seq: activeSession.seq,
+        state: "running"
+      };
+    }
+    const store = TaskStore.open(this.dbPath);
+    try {
+      const cur = store.getTask(input.repo, input.task);
+      if (!cur) throw Error(`\u672A\u627E\u5230\u4EFB\u52A1 ${input.task}\u3002`);
+      if (cur.state !== "running") {
+        return {
+          status: "already_converged",
+          task: cur.task,
+          seq: cur.seq,
+          state: cur.state
+        };
+      }
+      let lastTurn = cur.last_turn;
+      let turnStatus = "interrupted";
+      let agentSummary;
+      if (cur.thread_id) {
+        const client = this.createClient();
+        try {
+          const page = await client.threadTurnsList({
+            threadId: cur.thread_id,
+            sortDirection: "desc",
+            limit: 1,
+            itemsView: "full"
+          });
+          const latest = (page.data ?? page.turns)?.[0];
+          if (latest?.id) lastTurn = latest.id;
+          if (latest?.status && ACTIVE_TURN_STATUSES2.has(latest.status)) {
+            return {
+              status: "still_running",
+              task: cur.task,
+              seq: cur.seq,
+              state: cur.state,
+              turnId: latest.id,
+              turnStatus: latest.status
+            };
+          }
+          if (latest?.status) turnStatus = latest.status;
+          if (latest) {
+            const text = extractTurnText(latest, "agentMessage");
+            if (text) agentSummary = text;
+          }
+        } finally {
+          await client.close();
+        }
+      }
+      const reconciled = this.reconcileDetachedRunningTask(store, cur, lastTurn, turnStatus, agentSummary);
+      this.panelSnapshotCache.delete(key);
+      return {
+        status: "reconciled",
+        task: cur.task,
+        seq: cur.seq,
+        turnId: lastTurn,
+        turnStatus,
+        ...reconciled
+      };
+    } finally {
+      store.close();
+    }
+  }
+  /**
+   * App-only read-only loader for full single-file diff (or non-Git artifact text preview).
+   */
+  getPanelFileDiff(input) {
+    const row = listAllTasksReadOnly(this.dbPath).find((r) => r.repo === input.repo && r.task === input.task);
+    if (!row) throw Error(`\u672A\u627E\u5230\u4EFB\u52A1 ${input.task}\u3002`);
+    const sandboxCfg = parseSandboxConfig(row.sandbox_config);
+    const res = readFullFileDiff(row.worktree, row.base_sha, input.absPath, sandboxCfg.extraWritablePaths);
+    if (!res.ok) throw Error(res.reason);
+    return {
+      ok: true,
+      repo: row.repo,
+      task: row.task,
+      absPath: input.absPath,
+      diff: res.diff,
+      truncated: res.truncated
+    };
   }
   async taskReview(input, rawContext) {
     const ctx = context.parse(rawContext);
@@ -24903,7 +26564,7 @@ var CodeBatonService = class {
       const existing = store.getTask(ws.repo, input.task);
       if (!existing) throw Error(`\u672A\u627E\u5230\u4EFB\u52A1 ${input.task}\u3002`);
       if (existing.gemini_id && existing.gemini_id !== ctx.conversationId) {
-        throw Error("\u6B64\u4EFB\u52A1\u5DF2\u7ED1\u5B9A\u5176\u4ED6 Gemini \u4F1A\u8BDD\u3002");
+        throw Error(`\u6B64\u4EFB\u52A1\u5DF2\u7ED1\u5B9A\u5176\u4ED6 Gemini \u4F1A\u8BDD\uFF1B\u82E5\u8981\u5728\u5F53\u524D\u5BF9\u8BDD\u63A5\u7BA1\u6B64\u4EFB\u52A1\uFF0C\u8BF7\u8C03\u7528 task_run(task="${existing.task}", action="claim") \u6362\u7ED1\u5230\u5F53\u524D\u4F1A\u8BDD\u3002`);
       }
       if (existing.worktree !== ws.worktree) {
         throw Error("\u4EFB\u52A1\u5DE5\u4F5C\u76EE\u5F55\u4E0E\u5F53\u524D\u5DE5\u4F5C\u533A\u4E0D\u5339\u914D\u3002");
@@ -25104,8 +26765,8 @@ var CodeBatonService = class {
       if (!effectiveIssues?.length) {
         throw Error("\u9000\u56DE\u8FD4\u5DE5\uFF08reject\uFF09\u5FC5\u987B\u81F3\u5C11\u63D0\u4F9B\u4E00\u6761\u963B\u65AD\u95EE\u9898\uFF08issues\uFF09\u3002");
       }
-      if (existing.fixes >= 2) {
-        throw Error("\u5DF2\u8FBE\u5230\u6700\u5927\u81EA\u52A8\u8FD4\u5DE5\u6B21\u6570\uFF082 \u6B21\uFF09\uFF0C\u5DF2\u963B\u6B62\u7B2C\u4E09\u6B21\u81EA\u52A8\u8FD4\u5DE5\uFF0C\u8BF7\u6C47\u603B\u5206\u6B67\u548C\u8BC1\u636E\u4EA4\u7531\u7528\u6237\u5904\u7406\u3002");
+      if (existing.fixes >= MAX_FIX_ROUNDS) {
+        throw Error(`\u5DF2\u8FBE\u5230\u6700\u5927\u81EA\u52A8\u8FD4\u5DE5\u6B21\u6570\uFF08${MAX_FIX_ROUNDS} \u6B21\uFF09\uFF0C\u5DF2\u963B\u6B62\u7B2C ${MAX_FIX_ROUNDS + 1} \u6B21\u81EA\u52A8\u8FD4\u5DE5\uFF0C\u8BF7\u6C47\u603B\u5206\u6B67\u548C\u8BC1\u636E\u4EA4\u7531\u7528\u6237\u5904\u7406\u3002`);
       }
       const nextFixes = existing.fixes + 1;
       if (!existing.thread_id) {
@@ -25174,6 +26835,7 @@ var CodeBatonService = class {
           requestId,
           action: "fix",
           promptText: buildFixPrompt(existing.task, effectiveIssues, effectiveEvidence),
+          model: input.model,
           effort: input.effort,
           waitSeconds: input.waitSeconds ?? MAX_DISPATCH_WAIT_SECONDS,
           idleTimeoutSeconds: input.idleTimeoutSeconds,
@@ -25200,8 +26862,46 @@ var CodeBatonService = class {
 };
 
 // src/index.ts
-var server = new McpServer({ name: "codebaton", version: "0.1.1" });
+var PANEL_RESOURCE_URI = "ui://codebaton/panel.html";
+var PANEL_MIME_TYPE = "text/html;profile=mcp-app";
+var PANEL_RESOURCE_META = { ui: { prefersBorder: false } };
+var APP_ONLY_META = { ui: { visibility: ["app"] } };
+var server = new McpServer({ name: "codebaton", version: "0.2.0" });
 var servicesByDb = /* @__PURE__ */ new Map();
+function loadPanelHtml() {
+  const envPath = process.env.CODEBATON_PANEL_HTML?.trim();
+  if (envPath && existsSync5(envPath)) {
+    return readFileSync2(envPath, "utf8");
+  }
+  const baseDir = dirname4(fileURLToPath(import.meta.url));
+  const candidate = resolve2(baseDir, "..", "assets", "codex-panel.html");
+  if (!existsSync5(candidate)) {
+    throw Error(`\u672A\u627E\u5230 CodeBaton \u9762\u677F HTML \u8D44\u6E90\uFF1A${candidate}`);
+  }
+  return readFileSync2(candidate, "utf8");
+}
+function summarizePanelForModel(detail) {
+  if (detail.empty || !detail.selected) {
+    return detail.hint ?? "\u5F53\u524D\u6682\u65E0 CodeBaton \u534F\u540C\u4EFB\u52A1\uFF0C\u5DF2\u5728\u53F3\u4FA7\u8FB9\u680F\u6253\u5F00 CodeBaton \u9762\u677F\u3002";
+  }
+  const s = detail.selected;
+  const parts = [
+    `\u5DF2\u5728\u53F3\u4FA7\u8FB9\u680F\u6253\u5F00/\u5237\u65B0 CodeBaton \u9762\u677F\uFF1Atask=${s.task}`,
+    `state=${s.state}`,
+    `seq=${s.seq}`,
+    `fixes=${s.fixes}/${s.maxFixes}`
+  ];
+  if (s.effectiveEffort) parts.push(`effort=${s.effectiveEffort}`);
+  if (s.turnStatus) parts.push(`turnStatus=${s.turnStatus}`);
+  if (s.workspaceDiff?.files.length) {
+    parts.push(`\u6539\u52A8=${s.workspaceDiff.files.length}\u6587\u4EF6(+${s.workspaceDiff.totalAdded}/-${s.workspaceDiff.totalDeleted})`);
+  }
+  if (s.live) {
+    parts.push(`\u5B9E\u65F6\u6D3B\u52A8=${s.live.latestActivity} (idle ${s.live.idleSeconds}s/${s.live.effectiveIdleTimeoutSeconds}s)`);
+  }
+  if (s.codexReadError) parts.push(`codexReadError=${s.codexReadError}`);
+  return parts.join(" | ");
+}
 function requireContext(bridgeContext) {
   if (!bridgeContext) throw Error("\u672A\u6536\u5230 PreToolUse \u4F1A\u8BDD\u4E0A\u4E0B\u6587\uFF0C\u8BF7\u68C0\u67E5\u63D2\u4EF6\u3002");
   return bridgeContext;
@@ -25222,6 +26922,26 @@ function getService() {
 function jsonReply(data) {
   return { content: [{ type: "text", text: JSON.stringify(data) }] };
 }
+server.registerResource(
+  "codex-panel",
+  PANEL_RESOURCE_URI,
+  {
+    title: "CodeBaton",
+    description: "\u5728 Antigravity \u53F3\u4FA7\u8FB9\u680F\u5B9E\u65F6\u53EA\u8BFB\u67E5\u770B\u53CC\u7AEF\u63A5\u529B\u8FDB\u5EA6\u3001Codex \u7ED3\u8BBA\u3001\u4EE3\u7801\u6539\u52A8\u4E0E\u4EA4\u63A5\u8BB0\u5F55\u3002",
+    mimeType: PANEL_MIME_TYPE,
+    _meta: PANEL_RESOURCE_META
+  },
+  async (uri) => ({
+    contents: [
+      {
+        uri: uri.href,
+        mimeType: PANEL_MIME_TYPE,
+        text: loadPanelHtml(),
+        _meta: PANEL_RESOURCE_META
+      }
+    ]
+  })
+);
 server.registerTool(
   "task_status",
   {
@@ -25246,11 +26966,11 @@ server.registerTool(
 server.registerTool(
   "task_run",
   {
-    description: "\u7ED1\u5B9A\u6216\u7EED\u63A5\u4EFB\u52A1\uFF0C\u5411 Codex \u6D3E\u53D1\u53EA\u8BFB\u5206\u6790/\u5B9E\u73B0/\u6062\u590D\u8F6E\u6B21\uFF08\u652F\u6301 extraWritablePaths \u8DE8\u76EE\u5F55/\u76F8\u90BB\u4ED3\u5199\u5165\u4E0E\u7248\u672C\u54C8\u5E0C\uFF0C\u652F\u6301 networkAccess \u653E\u884C\u6D4B\u8BD5\u7F51\u7EDC\u2014\u2014\u6CE8\u610F\u5F53\u524D Codex \u6C99\u7BB1\u4E0B networkAccess=true \u4F1A\u5F00\u653E\u5B8C\u6574\u7F51\u7EDC\u8BBF\u95EE\u4E14\u4EFB\u52A1\u5185\u6301\u7EED\u751F\u6548\uFF0C\u6D4B\u5B8C\u5EFA\u8BAE\u4F20 false \u5173\u95ED\uFF1BwaitSeconds \u4E0A\u9650 120s \u8D85\u65F6\u4E0D\u4E2D\u65AD\u540E\u53F0\u8F6E\u6B21\uFF09\uFF0C\u4F7F\u7528 action=bind \u96F6\u8F6E\u6B21\u7ED1\u5B9A\u5DF2\u6709 Codex \u7EBF\u7A0B\u8FDB\u5165\u5F85\u5BA1\uFF0C\u6216\u5355\u7AEF\u63A5\u7BA1\u5199\u5165\u6743\u3002bridgeContext \u7531 Hook \u586B\u5165\u3002",
+    description: "\u7ED1\u5B9A\u6216\u7EED\u63A5\u4EFB\u52A1\uFF0C\u5411 Codex \u6D3E\u53D1\u53EA\u8BFB\u5206\u6790/\u5B9E\u73B0/\u6062\u590D\u8F6E\u6B21\uFF08\u652F\u6301 model/effort \u8986\u76D6\u3001extraWritablePaths \u8DE8\u76EE\u5F55/\u76F8\u90BB\u4ED3\u5199\u5165\u4E0E\u7248\u672C\u54C8\u5E0C\u3001networkAccess \u653E\u884C\u6D4B\u8BD5\u7F51\u7EDC\uFF0CwaitSeconds \u4E0A\u9650 120s \u8D85\u65F6\u4E0D\u4E2D\u65AD\u540E\u53F0\u8F6E\u6B21\uFF09\uFF1B\u4E5F\u652F\u6301 action=bind\uFF08\u96F6\u8F6E\u6B21\u7ED1\u5B9A\u5DF2\u6709\u7EBF\u7A0B\u8FDB\u5165\u5F85\u5BA1\uFF09\u3001action=claim\uFF08\u5C06\u5176\u4ED6 Gemini \u4F1A\u8BDD\u7684\u4EFB\u52A1\u6362\u7ED1\u5230\u5F53\u524D\u5BF9\u8BDD\uFF09\u3001action=reopen\uFF08\u91CD\u65B0\u5F00\u542F\u5DF2\u5173\u95ED\u4EFB\u52A1\u5E76\u53D6\u6D88\u5F52\u6863\u539F\u7EBF\u7A0B\uFF09\u3001action=steer\uFF08\u5411\u8FD0\u884C\u4E2D\u7684 Codex \u8F6E\u6B21\u4E2D\u9014\u6CE8\u5165\u8865\u5145\u6307\u4EE4\uFF09\u3001action=takeover\uFF08\u5355\u7AEF\u63A5\u7BA1\uFF09\u3002bridgeContext \u7531 Hook \u586B\u5165\u3002",
     inputSchema: {
       task: external_exports.string().trim().min(1).optional(),
       title: external_exports.string().trim().min(1).optional(),
-      action: external_exports.enum(["analyze", "implement", "resume", "takeover", "bind"]),
+      action: external_exports.enum(["analyze", "implement", "resume", "takeover", "bind", "claim", "reopen", "steer"]),
       goal: external_exports.string().trim().min(1).optional(),
       scope: external_exports.array(external_exports.string().trim().min(1)).optional(),
       constraints: external_exports.array(external_exports.string().trim().min(1)).optional(),
@@ -25264,7 +26984,9 @@ server.registerTool(
       projectId: external_exports.string().uuid().optional(),
       bindThreadId: external_exports.string().uuid().optional(),
       ackTurnId: external_exports.string().uuid().optional(),
+      model: external_exports.string().trim().min(1).optional().describe('\u53EF\u9009\u6A21\u578B\u8986\u76D6\u503C\uFF1B\u7701\u7565\u6216\u4F20 "inherit" \u65F6\u590D\u7528\u539F Codex \u7EBF\u7A0B/\u9ED8\u8BA4\u6A21\u578B\u3002'),
       effort: external_exports.string().trim().min(1).optional().describe('\u63A8\u7406\u5F3A\u5EA6\u8986\u76D6\u503C\uFF1B\u7701\u7565\u6216\u4F20 "inherit" \u65F6\u9ED8\u8BA4\u590D\u7528\u539F Codex \u7EBF\u7A0B\u65E2\u6709 reasoningEffort\uFF0C\u4EC5\u5728\u786E\u9700\u5347\u964D\u6863\u65F6\u4F20\u5177\u4F53\u503C\uFF08\u6B63\u5E38\u65E0\u9700\u4E3A\u8D76\u8D85\u65F6\u800C\u964D\u6863\uFF09\u3002'),
+      unarchiveThread: external_exports.boolean().optional().describe("action=reopen \u65F6\u662F\u5426\u81EA\u52A8\u53D6\u6D88\u5F52\u6863\u539F Codex \u7EBF\u7A0B\uFF08\u9ED8\u8BA4 true\uFF09\u3002"),
       waitSeconds: external_exports.number().int().min(0).max(120).optional().describe("\u5355\u6B21\u5206\u6BB5\u7B49\u5F85\u79D2\u6570\uFF08\u4E0A\u9650 120s\uFF0C\u907F\u5F00 MCP \u8D85\u65F6\uFF09\uFF1B\u5230\u671F\u7EDD\u4E0D\u4E2D\u65AD\u540E\u53F0 Codex \u8F6E\u6B21\uFF0C\u53EF\u7528 task_status \u7EE7\u7EED\u7B49\u5F85\u3002"),
       idleTimeoutSeconds: external_exports.number().int().min(30).max(1800).optional().describe("\u540E\u53F0\u8FDB\u5EA6\u770B\u95E8\u72D7\u7A7A\u95F2\u8D85\u65F6\u79D2\u6570\uFF08\u9ED8\u8BA4 240s\uFF09\uFF1B\u6301\u7EED\u6536\u5230 Codex \u8FDB\u5EA6\u4E8B\u4EF6\u4F1A\u81EA\u52A8\u7EED\u671F\uFF0C\u4EC5\u8FDE\u7EED\u65E0\u8FDB\u5EA6\u8D85\u9608\u503C\u624D\u4E2D\u65AD\u3002"),
       maxTurnDurationSeconds: external_exports.number().int().min(60).max(7200).optional().describe("\u5355\u8F6E\u540E\u53F0\u6267\u884C\u603B\u65F6\u957F\u5B89\u5168\u515C\u5E95\u4E0A\u9650\uFF08\u9ED8\u8BA4 1800s\uFF09\u3002"),
@@ -25324,6 +27046,7 @@ server.registerTool(
       worktree: external_exports.string().startsWith("/").optional(),
       extraWritablePaths: external_exports.array(external_exports.string().startsWith("/")).optional().describe("\u9000\u56DE\u8FD4\u5DE5\u65F6\u8865\u5145/\u66F4\u65B0\u4EFB\u52A1\u7EA7\u9644\u52A0\u53EF\u5199\u76EE\u5F55\uFF08\u5982\u901A\u8FC7 action=bind \u7ED1\u5B9A\u7684\u8DE8\u76EE\u5F55\u4EFB\u52A1\uFF09\u3002"),
       networkAccess: external_exports.boolean().optional().describe("\u9000\u56DE\u8FD4\u5DE5\u65F6\u5F00\u542F/\u5173\u95ED Codex \u7F51\u7EDC\u8BBF\u95EE\uFF08true \u4F1A\u5F00\u653E\u5B8C\u6574\u7F51\u7EDC\u4E14\u4EFB\u52A1\u5185\u6301\u7EED\u751F\u6548\uFF0C\u9ED8\u8BA4\u6CBF\u7528\u4EFB\u52A1\u65E2\u6709\u8BBE\u7F6E\uFF09\u3002"),
+      model: external_exports.string().trim().min(1).optional().describe('\u8FD4\u5DE5\u8F6E\u6B21\u53EF\u9009\u6A21\u578B\u8986\u76D6\u503C\uFF1B\u7701\u7565\u6216\u4F20 "inherit" \u65F6\u590D\u7528\u539F Codex \u7EBF\u7A0B/\u9ED8\u8BA4\u6A21\u578B\u3002'),
       effort: external_exports.string().trim().min(1).optional().describe('\u8FD4\u5DE5\u8F6E\u6B21\u63A8\u7406\u5F3A\u5EA6\u8986\u76D6\u503C\uFF1B\u7701\u7565\u6216\u4F20 "inherit" \u65F6\u590D\u7528\u539F Codex \u7EBF\u7A0B\u65E2\u6709 reasoningEffort\u3002'),
       waitSeconds: external_exports.number().int().min(0).max(120).optional().describe("\u5355\u6B21\u5206\u6BB5\u7B49\u5F85\u79D2\u6570\uFF08\u4E0A\u9650 120s\uFF09\uFF1B\u5230\u671F\u4E0D\u4E2D\u65AD\u540E\u53F0 Codex \u8F6E\u6B21\u3002"),
       idleTimeoutSeconds: external_exports.number().int().min(30).max(1800).optional(),
@@ -25336,6 +27059,192 @@ server.registerTool(
     const ctx = requireContext(bridgeContext);
     const { service } = getService();
     return jsonReply(await service.taskReview(args, ctx));
+  }
+);
+server.registerTool(
+  "open_codex_panel",
+  {
+    title: "CodeBaton",
+    description: "\u5728 Antigravity \u53F3\u4FA7\u8FB9\u680F\u6253\u5F00\u6216\u5237\u65B0 CodeBaton \u76D1\u89C6\u4E0E\u5BA1\u9605\u9762\u677F\uFF08\u7EAF\u53EA\u8BFB\uFF0C\u6C38\u4E0D\u62A2\u5360 Codex \u684C\u9762\u7AEF\u5199\u9501\uFF09\uFF0C\u5B9E\u65F6\u5C55\u793A\u53CC\u7AEF\u63A5\u529B\u8FDB\u5EA6\u3001Codex \u7ED3\u8BBA\u3001\u6539\u52A8\u6587\u4EF6\u5DEE\u5F02\u3001\u6587\u4EF6\u76F4\u8FBE\u8DF3\u8F6C\u4E0E\u5E26\u65F6\u95F4\u7684\u4EA4\u63A5\u8BB0\u5F55\u3002\u6240\u6709\u53C2\u6570\u5747\u53EF\u9009\uFF1B\u5728\u5BF9\u8BDD\u5185\u8C03\u7528\u65F6\u7531 PreToolUse Hook \u81EA\u52A8\u6CE8\u5165 bridgeContext \u5B9A\u4F4D\u5F53\u524D\u4EFB\u52A1\uFF0C\u4ECE\u53F3\u4FA7\u8FB9\u680F + \u83DC\u5355\u6253\u5F00\u65F6\u9ED8\u8BA4\u805A\u7126\u6D3B\u8DC3\u4EFB\u52A1\u3002",
+    inputSchema: {
+      task: external_exports.string().trim().min(1).optional(),
+      turns: external_exports.number().int().min(1).max(10).optional(),
+      bridgeContext: context.optional()
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false },
+    _meta: {
+      ui: { resourceUri: PANEL_RESOURCE_URI },
+      "com.google.antigravity/ui": {
+        entrypoints: [{ type: "aux_pane", title: "CodeBaton" }]
+      }
+    }
+  },
+  async ({ bridgeContext, task, turns }) => {
+    const { service } = getService();
+    const detail = await service.getPanelDetail(
+      { task, turns, includeDiff: true, compactForModel: true },
+      bridgeContext
+    );
+    return {
+      content: [{ type: "text", text: summarizePanelForModel(detail) }],
+      structuredContent: detail
+    };
+  }
+);
+server.registerTool(
+  "app_panel_tasks",
+  {
+    title: "CodeBaton \u4EFB\u52A1\u5217\u8868\uFF08\u9762\u677F\u4E13\u7528\uFF09",
+    description: "\u53EA\u8BFB\u5217\u4E3E\u672C\u5730 CodeBaton \u4EFB\u52A1\u4F9B\u53F3\u4FA7\u9762\u677F\u5207\u6362\uFF08\u4EC5 UI \u9762\u677F\u8C03\u7528\uFF09\u3002",
+    inputSchema: {},
+    annotations: { readOnlyHint: true, destructiveHint: false },
+    _meta: APP_ONLY_META
+  },
+  async () => {
+    const { service } = getService();
+    const data = service.listPanelTasks();
+    return {
+      content: [{ type: "text", text: JSON.stringify(data) }],
+      structuredContent: data
+    };
+  }
+);
+server.registerTool(
+  "app_panel_detail",
+  {
+    title: "CodeBaton \u4EFB\u52A1\u8BE6\u60C5\uFF08\u9762\u677F\u4E13\u7528\uFF09",
+    description: "\u53EA\u8BFB\u62C9\u53D6\u6307\u5B9A\u4EFB\u52A1\u7684\u5B9E\u65F6\u6D41\u3001\u8BA1\u5212\u3001\u8F6E\u6B21\u3001Git \u5DEE\u5F02\u4E0E\u53CC\u7AEF\u63A5\u529B\u8BB0\u5F55\uFF08\u4EC5 UI \u9762\u677F\u8C03\u7528\uFF0C\u4E0D\u89E6\u53D1 Codex \u5199\u9501\uFF09\u3002",
+    inputSchema: {
+      repo: external_exports.string().min(1).optional(),
+      task: external_exports.string().trim().min(1).optional(),
+      turns: external_exports.number().int().min(1).max(10).optional(),
+      includeDiff: external_exports.boolean().optional(),
+      lightweight: external_exports.boolean().optional()
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false },
+    _meta: APP_ONLY_META
+  },
+  async (args) => {
+    const { service } = getService();
+    const detail = await service.getPanelDetail(args);
+    return {
+      content: [{ type: "text", text: JSON.stringify(detail) }],
+      structuredContent: detail
+    };
+  }
+);
+server.registerTool(
+  "app_pause_task",
+  {
+    title: "\u6682\u505C Codex \u8F6E\u6B21\uFF08\u9762\u677F\u4E13\u7528\uFF09",
+    description: "\u5728\u53F3\u4FA7\u9762\u677F\u7ECF\u7528\u6237\u4E8C\u6B21\u786E\u8BA4\u540E\u5B89\u5168\u6682\u505C\u5F53\u524D\u8FD0\u884C\u4E2D\u7684 Codex \u4EFB\u52A1\uFF08\u4EC5 UI \u9762\u677F\u8C03\u7528\uFF09\u3002",
+    inputSchema: {
+      repo: external_exports.string().min(1),
+      task: external_exports.string().trim().min(1),
+      expectedSeq: external_exports.number().int().min(0),
+      reason: external_exports.string().trim().min(1).optional(),
+      requestId: external_exports.string().trim().min(1).optional()
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    _meta: APP_ONLY_META
+  },
+  async (args) => {
+    const { service } = getService();
+    const res = await service.pausePanelTask(args);
+    return {
+      content: [{ type: "text", text: JSON.stringify(res) }],
+      structuredContent: res
+    };
+  }
+);
+server.registerTool(
+  "app_steer_task",
+  {
+    title: "\u4E2D\u9014\u8865\u5145 Codex \u6307\u4EE4\uFF08\u9762\u677F\u4E13\u7528\uFF09",
+    description: "\u5411\u5F53\u524D\u6B63\u5728\u6258\u7BA1\u8FD0\u884C\u7684 Codex \u8F6E\u6B21\u6CE8\u5165\u4E00\u6761\u4E2D\u9014\u8865\u5145\u6307\u4EE4\uFF08turn/steer\uFF09\uFF0C\u4E0D\u4E2D\u65AD\u5F53\u524D\u6267\u884C\uFF08\u4EC5 UI \u9762\u677F\u8C03\u7528\uFF09\u3002",
+    inputSchema: {
+      repo: external_exports.string().min(1),
+      task: external_exports.string().trim().min(1),
+      text: external_exports.string().trim().min(1)
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    _meta: APP_ONLY_META
+  },
+  async (args) => {
+    const { service } = getService();
+    const res = await service.steerPanelTask(args);
+    return {
+      content: [{ type: "text", text: JSON.stringify(res) }],
+      structuredContent: res
+    };
+  }
+);
+server.registerTool(
+  "app_close_task",
+  {
+    title: "\u5173\u95ED\u5E76\u5F52\u6863\u4EFB\u52A1\uFF08\u9762\u677F\u4E13\u7528\uFF09",
+    description: "\u5728\u53F3\u4FA7\u9762\u677F\u7ECF\u7528\u6237\u4E8C\u6B21\u786E\u8BA4\u540E\u5B89\u5168\u5173\u95ED\u975E\u8FD0\u884C\u4E2D\u4EFB\u52A1\u5E76\u9ED8\u8BA4\u5F52\u6863 Codex \u7EBF\u7A0B\uFF08\u4EC5 UI \u9762\u677F\u8C03\u7528\uFF09\u3002",
+    inputSchema: {
+      repo: external_exports.string().min(1),
+      task: external_exports.string().trim().min(1),
+      expectedSeq: external_exports.number().int().min(0),
+      archiveThread: external_exports.boolean().optional(),
+      evidence: external_exports.string().trim().min(1).optional(),
+      requestId: external_exports.string().trim().min(1).optional()
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    _meta: APP_ONLY_META
+  },
+  async (args) => {
+    const { service } = getService();
+    const res = await service.closePanelTask(args);
+    return {
+      content: [{ type: "text", text: JSON.stringify(res) }],
+      structuredContent: res
+    };
+  }
+);
+server.registerTool(
+  "app_reconcile_task",
+  {
+    title: "\u6536\u655B\u5DF2\u7ED3\u675F\u7684\u8FD0\u884C\u72B6\u6001\uFF08\u9762\u677F\u4E13\u7528\uFF09",
+    description: "\u5F53\u6258\u7BA1\u8FDB\u7A0B\u91CD\u542F\u6216\u8131\u79BB\u5BFC\u81F4\u4EFB\u52A1\u505C\u7559\u5728 running \u4F46 Codex \u8F6E\u6B21\u5DF2\u7ED3\u675F\u65F6\uFF0C\u4E00\u952E\u5B89\u5168\u6536\u655B\u72B6\u6001\uFF08\u4EC5 UI \u9762\u677F\u8C03\u7528\uFF09\u3002",
+    inputSchema: {
+      repo: external_exports.string().min(1),
+      task: external_exports.string().trim().min(1)
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    _meta: APP_ONLY_META
+  },
+  async (args) => {
+    const { service } = getService();
+    const res = await service.reconcilePanelTask(args);
+    return {
+      content: [{ type: "text", text: JSON.stringify(res) }],
+      structuredContent: res
+    };
+  }
+);
+server.registerTool(
+  "app_panel_file_diff",
+  {
+    title: "\u52A0\u8F7D\u5355\u6587\u4EF6\u5B8C\u6574 Diff\uFF08\u9762\u677F\u4E13\u7528\uFF09",
+    description: "\u53EA\u8BFB\u6309\u9700\u8BFB\u53D6\u4EFB\u52A1\u6388\u6743\u8303\u56F4\u5185\u7684\u5355\u4E2A\u6587\u4EF6\u5B8C\u6574 Git Diff \u6216\u975E Git \u6587\u672C\u5185\u5BB9\uFF08\u4EC5 UI \u9762\u677F\u8C03\u7528\uFF09\u3002",
+    inputSchema: {
+      repo: external_exports.string().min(1),
+      task: external_exports.string().trim().min(1),
+      absPath: external_exports.string().startsWith("/")
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false },
+    _meta: APP_ONLY_META
+  },
+  async (args) => {
+    const { service } = getService();
+    const res = service.getPanelFileDiff(args);
+    return {
+      content: [{ type: "text", text: JSON.stringify(res) }],
+      structuredContent: res
+    };
   }
 );
 var shutdownAll = () => {

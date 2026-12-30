@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "codebaton",
   "displayName": "CodeBaton",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "logo": "assets/logo.svg",
   "description": "在 Antigravity 与 Codex 之间协同派发、暂停、核查和验收本地开发任务，支持单端接管。",
   "license": "MIT",

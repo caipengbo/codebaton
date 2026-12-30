@@ -38,15 +38,25 @@ test('TaskStore enforces schema, worktree lock, expectedSeq, idempotency and sta
     assert.equal(t1.gemini_id, null);
     assert.equal(t1.thread_id, null);
 
-    // Same worktree blocked for a second active task.
-    assert.throws(() => store.createTask({
+    // Same worktree allows multiple active tasks with distinct task IDs, while duplicate (repo, task) is rejected.
+    const t2 = store.createTask({
       repo: '/repo/a',
       task: 'CTS-002',
-      title: 'Other task',
+      title: 'Other task in same workspace',
       worktree: '/repo/a',
       branch: 'main',
       base_sha: 'abc123',
-    }), /已被未关闭任务 CTS-001 占用/);
+    });
+    assert.equal(t2.task, 'CTS-002');
+    assert.equal(store.listActiveTasksByWorktree('/repo/a').length, 2);
+    assert.throws(() => store.createTask({
+      repo: '/repo/a',
+      task: 'CTS-001',
+      title: 'Duplicate task ID',
+      worktree: '/repo/a',
+      branch: 'main',
+      base_sha: 'abc123',
+    }), /任务 CTS-001 已存在/);
 
     // Reserve run & verify idempotent replay.
     const r1 = store.reserveRun({
@@ -141,16 +151,16 @@ test('TaskStore enforces schema, worktree lock, expectedSeq, idempotency and sta
     assert.equal(closed.seq, 3);
     assert.equal(closed.state, 'closed');
 
-    const t2 = store.createTask({
+    const t3 = store.createTask({
       repo: '/repo/a',
-      task: 'CTS-002',
+      task: 'CTS-003',
       title: 'Next task',
       worktree: '/repo/a',
       branch: 'main',
       base_sha: 'abc123',
       project_id: randomUUID(),
     });
-    assert.equal(store.findProjectIdForRepo('/repo/a'), t2.project_id);
+    assert.equal(store.findProjectIdForRepo('/repo/a'), t3.project_id);
     assert.equal(store.listRuns('/repo/a', 'CTS-001').length, 2);
   } finally {
     store.close();
@@ -208,6 +218,36 @@ test('TaskStore migrates legacy P0 and v1.0 NOT NULL schemas cleanly without dat
     assert.equal(single.project_id, null);
   } finally {
     store.close();
+  }
+
+  // Legacy v1.1 DB with one_active_task_per_worktree / one_active_task_per_gemini drops both indexes non-destructively!
+  const v11Path = join(dir, 'v11-legacy-idx.sqlite');
+  const raw = new DatabaseSync(v11Path);
+  raw.exec(`
+    CREATE TABLE tasks (
+      repo TEXT NOT NULL, task TEXT NOT NULL, title TEXT NOT NULL,
+      gemini_id TEXT, thread_id TEXT UNIQUE, project_id TEXT,
+      worktree TEXT NOT NULL, branch TEXT NOT NULL, base_sha TEXT NOT NULL,
+      state TEXT NOT NULL, writer TEXT, seq INTEGER NOT NULL DEFAULT 0, fixes INTEGER NOT NULL DEFAULT 0,
+      last_turn TEXT, revision TEXT, review_kind TEXT NOT NULL DEFAULT 'pending', brief TEXT, evidence TEXT, sandbox_config TEXT,
+      PRIMARY KEY (repo, task)
+    );
+    CREATE UNIQUE INDEX one_active_task_per_worktree ON tasks(worktree) WHERE state <> 'closed';
+    CREATE UNIQUE INDEX one_active_task_per_gemini ON tasks(gemini_id) WHERE gemini_id IS NOT NULL AND state <> 'closed';
+  `);
+  raw.prepare("INSERT INTO tasks (repo,task,title,gemini_id,worktree,branch,base_sha,state) VALUES ('/ws','W1','Work 1','conv-1','/ws','main','sha1','passed')").run();
+  raw.close();
+
+  const migratedV11 = TaskStore.open(v11Path);
+  try {
+    const w2 = migratedV11.createTask({
+      repo: '/ws', task: 'W2', title: 'Work 2 in same workspace', gemini_id: 'conv-1', worktree: '/ws', branch: 'main', base_sha: 'sha1',
+    });
+    assert.equal(w2.task, 'W2');
+    assert.equal(migratedV11.listActiveTasksByWorktree('/ws').length, 2);
+    assert.equal(migratedV11.listActiveTasksByGeminiId('conv-1').length, 2);
+  } finally {
+    migratedV11.close();
   }
 });
 
